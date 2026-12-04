@@ -32,10 +32,24 @@ one script.
 You need Docker with the Compose plugin, Python 3.11+, and roughly 8 GB of RAM plus 15 GB of disk.
 The commands are the same in PowerShell, macOS and Linux.
 
-**1. Say who is in the family.**
+**1. Get the code and start the setup.**
+
+```bash
+git clone https://github.com/freckles4680/hermes-family.git
+```
+
+```bash
+cd hermes-family
+```
 
 ```bash
 python scripts/family.py init
+```
+
+Already have a copy? Bring it up to date first, from inside the folder:
+
+```bash
+git pull
 ```
 
 It asks for each person's login name, a title and one line on what their bot should help with, and
@@ -113,11 +127,19 @@ For the hub (Hermes's default profile) and for every member:
 
 ## Updating
 
-The stack runs the official images as published, so updating is pulling newer ones:
+The stack runs the official images as published, so updating is pulling newer ones. Get the latest
+version of this repository first, then update:
+
+```bash
+git pull
+```
 
 ```bash
 python scripts/family.py update
 ```
+
+`git pull` never touches your `.env` or backups. If you edited `family.toml`, git keeps your edits and
+tells you if they clash with a change here.
 
 To pin a version instead of following `latest`, set `HERMES_TAG` in `.env` (for example a released version
 number) and run `update`. Hermes migrates its own config on start and backs it up first. `update` also
