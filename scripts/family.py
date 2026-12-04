@@ -120,6 +120,31 @@ def set_env(values: dict[str, str]) -> None:
     ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
+BIND_NOTE = """
+# Optional: the IP address of this machine that BOTH the family door and the
+# admin Webapp listen on, e.g. BIND_IP=192.168.1.50. Left empty, the family
+# door listens on every address and the admin Webapp only on this machine.
+BIND_IP=
+"""
+
+
+def ensure_bind_line() -> None:
+    if ENV_FILE.exists() and "BIND_IP" not in read_env():
+        with ENV_FILE.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(BIND_NOTE)
+
+
+def addresses(env: dict[str, str]) -> tuple[str, str]:
+    """(family door URL, admin Webapp URL) as the .env binds them."""
+    shared = env.get("BIND_IP", "")
+    door = env.get("FAMILY_BIND") or shared
+    admin = env.get("ADMIN_BIND") or shared
+    door_host = door if door and door != "0.0.0.0" else "<this machine>"
+    admin_host = admin if admin and admin != "0.0.0.0" else ("<this machine>" if admin else "localhost")
+    return (f"http://{door_host}:{env.get('FAMILY_PORT', '8080')}",
+            f"http://{admin_host}:{env.get('ADMIN_PORT', '9120')}")
+
+
 def load_family(require_members: bool = True) -> dict:
     if not FAMILY_FILE.exists():
         die(f"{FAMILY_FILE} not found")
@@ -251,6 +276,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         set_env({**generated, **chosen})
         say(f"wrote {', '.join([*generated, *chosen])} to {ENV_FILE.name}")
     ensure_member_secrets(load_family())
+    ensure_bind_line()
     say(f"ready. See every login with: {CMD} logins\nNext: {CMD} apply")
 
 
@@ -347,9 +373,9 @@ def configure_hub_services(family: dict, env: dict[str, str]) -> None:
     tokens = ",".join(f"{n}:{env[env_key('BOT_TOKEN', n)]}" for n in ["hub", *served])
     hermes("default", "config", "set", "A2A_PEER_TOKENS", tokens)
     hermes("default", "config", "set", "A2A_AGENT_NAME", family["hub"].get("title", "Hub"))
-    port = env.get("ADMIN_PORT", "9120")
+    admin_url = addresses(env)[1].replace("<this machine>", "localhost")
     for key, value in (("webapp.enabled", "true"), ("webapp.host", "0.0.0.0"), ("webapp.port", "9120"),
-                       ("webapp.public_url", f"http://localhost:{port}")):
+                       ("webapp.public_url", admin_url)):
         hermes("default", "config", "set", key, value)
 
 
@@ -415,6 +441,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
     if not {"ADMIN_USERNAME", "ADMIN_PASSWORD", "ADMIN_SESSION_SECRET"} <= read_env().keys():
         cmd_init(args)
     family = load_family()
+    ensure_bind_line()
     env = ensure_member_secrets(family)
 
     say("starting services (the first run downloads several GB of images)...")
@@ -466,19 +493,21 @@ def cmd_status(_: argparse.Namespace) -> None:
     say("")
     say(hermes("default", "profile", "list", check=False).strip())
     say("")
-    say(f"Family door : http://<this machine>:{env.get('FAMILY_PORT', '8080')}   (one login per member: `{CMD} logins`)")
-    say(f"Admin Webapp: http://localhost:{env.get('ADMIN_PORT', '9120')}        (all bots, screens and takeover)")
+    door_url, admin_url = addresses(env)
+    say(f"Family door : {door_url}   (one login per member: `{CMD} logins`)")
+    say(f"Admin Webapp: {admin_url}   (all bots, screens and takeover)")
 
 
 def cmd_logins(_: argparse.Namespace) -> None:
     env = read_env()
     family = load_family()
     say(f"{'who':<12} {'where':<28} {'username':<10} password")
-    say(f"{'admin':<12} {'http://localhost:' + env.get('ADMIN_PORT', '9120'):<28} "
+    door_url, admin_url = addresses(env)
+    say(f"{'admin':<12} {admin_url:<28} "
         f"{env.get('ADMIN_USERNAME', ''):<10} {env.get('ADMIN_PASSWORD', '')}")
     for member in family["member"]:
         name = member["name"]
-        say(f"{name:<12} {'http://<this machine>:' + env.get('FAMILY_PORT', '8080'):<28} "
+        say(f"{name:<12} {door_url:<28} "
             f"{name:<10} {env.get(env_key('LOGIN_PASSWORD', name), '(run apply)')}")
 
 

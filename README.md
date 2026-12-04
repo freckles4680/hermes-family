@@ -96,6 +96,19 @@ starts as a copy of the hub's settings and keys. (To give one person a different
 
 Passwords live in `.env`. To change one, edit its `LOGIN_PASSWORD_<NAME>` line and run `apply`.
 
+**Choosing the address.** By default the family door listens on every address of the machine and the admin
+Webapp only on the machine itself. To put both on one specific IP of the machine, set this line in `.env`
+(`init` and `apply` add it, empty, for you):
+
+```
+BIND_IP=192.168.1.50
+```
+
+Then run `./family apply`. Both are then reachable at that IP (`:8080` and `:9120`), and no longer at
+`localhost` or the machine's other addresses. `FAMILY_BIND` and `ADMIN_BIND` override either one on its own.
+The IP must belong to the machine, and the admin Webapp is password-protected but plain HTTP, so use a
+home-network or VPN address, never a public one.
+
 ## Everyday commands
 
 | Task | Command |

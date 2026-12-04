@@ -96,10 +96,11 @@ services:
       - sandbox-run:/run/sandbox
       - family-config:/etc/family   # written by scripts/family.py; read by door and dashboards
     ports:
-      # The family door: the one address everyone opens.
-      - "${FAMILY_BIND:-0.0.0.0}:${FAMILY_PORT:-8080}:8080"
-      # Admin Webapp: this machine only, unless you change ADMIN_BIND.
-      - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-9120}:9120"
+      # BIND_IP (in .env) puts BOTH on one address of this machine. Without it
+      # the family door listens on every address and the admin Webapp only on
+      # this machine. FAMILY_BIND / ADMIN_BIND override either one on its own.
+      - "${FAMILY_BIND:-${BIND_IP:-0.0.0.0}}:${FAMILY_PORT:-8080}:8080"   # the family door
+      - "${ADMIN_BIND:-${BIND_IP:-127.0.0.1}}:${ADMIN_PORT:-9120}:9120"    # the admin Webapp
     networks: [gateway-net]
     healthcheck:
       test: ["CMD-SHELL", "test -S /opt/data/gateway.sock"]
