@@ -21,7 +21,7 @@ one script.
                               │
 ┌─────────────────────────────▼──────────────────────────────────────────┐
 │ sandbox-host (private Docker daemon)                                   │
-│   [hub sandbox] [mom sandbox] [dad sandbox] [kid sandbox]              │
+│   [hub sandbox] [husband sandbox] [wife sandbox]                       │
 │   each: its own shell, files, Xfce desktop and headed Chromium         │
 │   internet: yes · your LAN, the host, each other: no                   │
 └────────────────────────────────────────────────────────────────────────┘
@@ -50,7 +50,7 @@ docker compose exec gateway hermes setup
 
 `hermes setup` asks for your model provider and API key. Do this before step 3: each member's profile
 starts as a copy of the hub's settings and keys. (To give one person a different model or key later:
-`docker compose exec gateway hermes -p mom model`.)
+`docker compose exec gateway hermes -p wife model`.)
 
 **3. Create the family.**
 
@@ -80,10 +80,10 @@ Passwords are generated into `.env`. To change one, edit its `LOGIN_PASSWORD_<NA
 | Update Hermes | `python scripts/family.py update` |
 | Back up everything | `python scripts/family.py backup` |
 | Restore a backup | `python scripts/family.py restore backups/<file>` |
-| Chat with a bot from a terminal | `docker compose exec gateway hermes -p mom chat` |
-| Connect a bot to Telegram, Discord, ... | `docker compose exec gateway hermes -p mom gateway setup` |
+| Chat with a bot from a terminal | `docker compose exec gateway hermes -p wife chat` |
+| Connect a bot to Telegram, Discord, ... | `docker compose exec gateway hermes -p wife gateway setup` |
 | Remove a member's login | delete their block, then `apply` (their profile and data are kept) |
-| Delete a member's data too | `docker compose exec gateway hermes profile delete mom` |
+| Delete a member's data too | `docker compose exec gateway hermes profile delete wife` |
 
 `apply` is safe to re-run at any time: it creates what is missing and re-applies the settings below.
 
@@ -126,7 +126,7 @@ docker compose exec -u hermes gateway docker pull nousresearch/hermes-sandbox:de
 ```
 
 ```bash
-docker compose exec -u hermes gateway sh -c 'docker rm -f $(docker ps -aq --filter label=hermes-profile=mom)'
+docker compose exec -u hermes gateway sh -c 'docker rm -f $(docker ps -aq --filter label=hermes-profile=wife)'
 ```
 
 ## Rebuilding from nothing
