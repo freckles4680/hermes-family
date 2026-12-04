@@ -1,0 +1,222 @@
+# hermes-family
+
+A family deployment of [Hermes Agent](https://github.com/NousResearch/hermes-agent): **one gateway**, one
+profile ("bot") per person, each bot **sandboxed in its own container** with a **full headed browser**, and
+every bot able to **message the others**. Everyone connects to one address and signs in with their own login.
+
+It is built only from official, unmodified images, described by one file (`family.toml`), and rebuilt by
+one script.
+
+```
+                 one address (FAMILY_PORT, default 8080)
+                              │  each person: own username + password
+┌─────────────────────────────▼──────────────────────────────────────────┐
+│ door (Caddy)          routes each login to that person's dashboard     │
+│ dashboards            one isolated Hermes dashboard per member         │
+│ gateway (Hermes)      ONE gateway serving every profile; bots message  │
+│                       each other inside it; admin Webapp on :9120      │
+└─────────────────────────────┬──────────────────────────────────────────┘
+                              │ filtered Docker socket (no network link)
+                      sandbox-guard   allows "start a locked-down sandbox", refuses the rest
+                              │
+┌─────────────────────────────▼──────────────────────────────────────────┐
+│ sandbox-host (private Docker daemon)                                   │
+│   [hub sandbox] [mom sandbox] [dad sandbox] [kid sandbox]              │
+│   each: its own shell, files, Xfce desktop and headed Chromium         │
+│   internet: yes · your LAN, the host, each other: no                   │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+## Quick start
+
+You need Docker with the Compose plugin, Python 3.11+, and roughly 8 GB of RAM plus 15 GB of disk.
+The commands are the same in PowerShell, macOS and Linux.
+
+**1. Describe your family.** Edit [`family.toml`](family.toml): one `[[member]]` block per person.
+
+**2. Start the stack and give the hub a model.**
+
+```bash
+python scripts/family.py init
+```
+
+```bash
+docker compose up -d --build
+```
+
+```bash
+docker compose exec gateway hermes setup
+```
+
+`hermes setup` asks for your model provider and API key. Do this before step 3: each member's profile
+starts as a copy of the hub's settings and keys. (To give one person a different model or key later:
+`docker compose exec gateway hermes -p mom model`.)
+
+**3. Create the family.**
+
+```bash
+python scripts/family.py apply
+```
+
+**4. Hand out logins.**
+
+```bash
+python scripts/family.py logins
+```
+
+- **Family members** open `http://<this machine>:8080` and sign in with their own name and password. They
+  land in their own bot's dashboard and cannot open anyone else's.
+- **You (admin)** open `http://localhost:9120` for the Hermes Webapp: every bot, plus each bot's live screen,
+  where you can watch its browser and take over for logins and CAPTCHAs.
+
+Passwords are generated into `.env`. To change one, edit its `LOGIN_PASSWORD_<NAME>` line and run `apply`.
+
+## Everyday commands
+
+| Task | Command |
+|---|---|
+| Add or change a member | edit `family.toml`, then `python scripts/family.py apply` |
+| See what is running | `python scripts/family.py status` |
+| Update Hermes | `python scripts/family.py update` |
+| Back up everything | `python scripts/family.py backup` |
+| Restore a backup | `python scripts/family.py restore backups/<file>` |
+| Chat with a bot from a terminal | `docker compose exec gateway hermes -p mom chat` |
+| Connect a bot to Telegram, Discord, ... | `docker compose exec gateway hermes -p mom gateway setup` |
+| Remove a member's login | delete their block, then `apply` (their profile and data are kept) |
+| Delete a member's data too | `docker compose exec gateway hermes profile delete mom` |
+
+`apply` is safe to re-run at any time: it creates what is missing and re-applies the settings below.
+
+## What `apply` sets up
+
+For the hub (Hermes's default profile) and for every member:
+
+- **Sandbox.** `terminal.backend: docker` with the official `nousresearch/hermes-sandbox:desktop` image and
+  the memory/CPU limits from `family.toml`. The bot's shell, file tools and code execution run in its own
+  container.
+- **Headed browser.** `browser.headed: true` and `bot_desktop.placement: terminal`: the bot's desktop
+  screen and Chromium run *inside that same sandbox*, and Hermes refuses to fall back to the gateway.
+  Browser logins persist per bot.
+- **Messaging between bots**, two ways:
+  - *Bot Mode* (`message_agent`): Hermes's native bot-to-bot messaging with a roster of who does what.
+    Available in each bot's permanent "Bot Chat".
+  - *A2A* (`a2a_call` and friends): works from any chat surface listed under `messaging_platforms`. Every
+    bot is reachable at one loopback listener inside the gateway, and each bot authenticates with its own
+    token, so the receiver knows who is asking. Incoming messages are framed as untrusted.
+- **Logins.** A per-member dashboard and a password at the family door.
+
+## Updating
+
+The stack runs the official images as published, so updating is pulling newer ones:
+
+```bash
+python scripts/family.py update
+```
+
+To pin a version instead of following `latest`, set `HERMES_TAG` in `.env` (for example a released version
+number) and run `update`. Hermes migrates its own config on start and backs it up first. `update` also
+rebuilds the two small helper images on fresh base images, then re-applies `family.toml`.
+
+A bot's sandbox container keeps the image it was created from. To move a bot to a newer sandbox image,
+pull it and remove that bot's container; the next tool call recreates it, and files under `/workspace` and
+`/root` are kept:
+
+```bash
+docker compose exec -u hermes gateway docker pull nousresearch/hermes-sandbox:desktop
+```
+
+```bash
+docker compose exec -u hermes gateway sh -c 'docker rm -f $(docker ps -aq --filter label=hermes-profile=mom)'
+```
+
+## Rebuilding from nothing
+
+Three things rebuild the whole deployment on any machine: this repository (with your `family.toml`), your
+`.env`, and a backup file.
+
+```bash
+python scripts/family.py restore backups/<file>
+```
+
+Without a backup, `init` + `hermes setup` + `apply` gives you the same family with empty memories.
+`docker compose down -v` deletes everything, including all bots' memory and chats.
+
+## Security model
+
+The goal: a bot that is tricked by a web page or a message should be stuck in its own sandbox, and even a
+fully compromised gateway should have a hard time reaching the machine underneath.
+
+**What is in place**
+
+- **No host access is configured.** No host directory and no host Docker socket is mounted anywhere. All
+  state lives in named Docker volumes. Backups are the only thing written to the host, when you ask.
+- **Each bot's tools run in its own container** with all Linux capabilities dropped except five harmless
+  ones, `no-new-privileges`, and PID and memory limits. These are Hermes's defaults; the guard refuses a
+  container that asks for more privilege.
+- **Sandboxes cannot reach your network.** A firewall in `sandbox-host` drops sandbox traffic to private
+  address ranges (your LAN, router, NAS, the Docker host, cloud metadata) and sandboxes cannot talk to each
+  other. They can reach the internet. Set `SANDBOX_ALLOW_LAN=1` in `.env` to lift this.
+- **Sandboxes cannot reach the gateway**: the two sides share no network.
+- **The gateway never holds a real Docker socket.** `sandbox-guard` is an allowlist proxy: it forwards the
+  calls Hermes needs and refuses privileged containers, extra capabilities, devices, host namespaces,
+  mounts outside the data volume (including through symlinks), networks, volumes, builds and plugins.
+- **The real daemon has no network listener**, only a Unix socket that just the guard can open.
+
+**What you should know**
+
+- **`sandbox-host` runs with `privileged: true`**, which Docker-in-Docker requires. A privileged container
+  is not a security boundary: code running *as root inside `sandbox-host` itself* can take over the
+  machine. Nothing in this design runs there except the Docker daemon, and reaching it takes a container
+  escape from a locked-down sandbox or a bypass of the guard. That is defence in depth, not a guarantee.
+  **If the machine holds data you cannot afford to lose, do one of these:**
+  1. Run this stack in a dedicated virtual machine (or a spare machine) that holds nothing important. This
+     is the strongest and simplest option.
+  2. On a Linux host, install [Sysbox](https://github.com/nestybox/sysbox) and start with
+     `docker compose -f compose.yaml -f compose.sysbox.yaml up -d`, which removes `privileged` entirely.
+     *This variant is provided but has not been tested.*
+  - Docker Desktop on Windows or macOS already runs containers inside a VM, but that VM is set up to share
+    files with your user account, so do not count it as protection for this purpose.
+- **The guard's symlink check is not airtight.** It inspects a mount path and Docker mounts it a moment
+  later; a compromised gateway could try to swap the path in between.
+- **Family members are trusted with each other.** Each person's login opens only their own bot, and the
+  door refuses requests that name another profile. But Hermes itself states that a per-profile dashboard
+  is a convenience, not a tenant boundary: a determined member who is already signed in could craft
+  requests that reach a sibling's data. Bots' own tools *are* separated (different containers). For hard
+  separation between people, Hermes's answer is one instance per person, which is a different design.
+- **The door uses HTTP basic auth over plain HTTP.** Fine on a home network you trust; do not expose port
+  8080 to the internet. For remote access, use a VPN such as Tailscale or WireGuard rather than port
+  forwarding.
+- **API keys are shared by default**, because member profiles start as a copy of the hub's.
+- Keep `.env` and `backups/` private. Both are git-ignored.
+
+## What was tested
+
+Tested end to end on Linux (Docker 29, Hermes image built 2026-12-02), using a stand-in model that issues
+scripted tool calls:
+
+- Building from empty volumes with `init` and `apply`; all five services healthy.
+- A terminal call from each of three profiles landing in three separate sandbox containers, each seeing
+  only its own files.
+- A browser call starting Xvnc, Xfce and a non-headless Chromium inside the profile's sandbox.
+- `message_agent` and `a2a_call` delivering between profiles, with the sender identified.
+- The door: no login and wrong password refused, each login reaching only its own profile, a request for
+  another profile refused, WebSocket upgrade working.
+- The guard refusing 14 escape-style requests while Hermes's own calls passed; the firewall blocking
+  private ranges from inside a sandbox.
+
+Not tested: a real model provider; the dashboard and Webapp UIs in an actual browser (only their HTTP and
+WebSocket endpoints); watching a screen through the admin Webapp; `restore` and `update` (`backup` was run and its archive checked); messaging
+platforms such as Telegram; Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet access
+(the test environment had none).
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `family.toml` | Your family: the only file you normally edit |
+| `compose.yaml` | The five services |
+| `scripts/family.py` | init / apply / status / logins / update / backup / restore |
+| `images/sandbox-host/` | Official `docker:dind` plus the egress firewall |
+| `images/sandbox-guard/` | The Docker API allowlist proxy (`guard.py`, about 300 lines, no dependencies) |
+| `compose.sysbox.yaml` | Optional: run `sandbox-host` unprivileged under Sysbox |
+| `.env` | Generated secrets and optional overrides (see `.env.example`) |

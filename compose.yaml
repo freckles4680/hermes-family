@@ -1,0 +1,171 @@
+# hermes-family: one Hermes gateway, many sandboxed family profiles.
+#
+#   gateway        The single Hermes gateway (official image, unmodified). It
+#                  serves every profile ("bot") in the family from one process.
+#   dashboards     One isolated Hermes dashboard per family member, bound to
+#                  loopback inside the gateway's network namespace.
+#   door           The one address the family opens. Each member signs in with
+#                  their own password and is routed to their own dashboard.
+#   sandbox-host   A private Docker daemon. Each profile's terminal, files,
+#                  desktop screen and headed Chromium run in that profile's own
+#                  container here, never in the gateway.
+#   sandbox-guard  The only Docker socket the gateway is given: a filter that
+#                  lets it start locked-down sandboxes and nothing else.
+#
+# Nothing here mounts a host directory or the host's Docker socket; all state
+# lives in the named volumes at the bottom. See README.md.
+
+name: hermes-family
+
+x-hermes: &hermes
+  image: nousresearch/hermes-agent:${HERMES_TAG:-latest}
+  restart: unless-stopped
+  environment: &hermes-env
+    HERMES_UID: "10000"
+    HERMES_GID: "10000"
+    # Every `docker` call Hermes makes goes through sandbox-guard.
+    DOCKER_HOST: unix:///run/sandbox/docker.sock
+
+services:
+  sandbox-host:
+    build:
+      context: images/sandbox-host
+      args:
+        DIND_TAG: ${DIND_TAG:-29-dind}
+    image: hermes-family/sandbox-host
+    restart: unless-stopped
+    privileged: true            # docker-in-docker needs it; README "Security model"
+    environment:
+      SANDBOX_ALLOW_LAN: ${SANDBOX_ALLOW_LAN:-0}
+    volumes:
+      - sandbox-daemon:/run/dockerd       # the real daemon socket: guard only
+      - sandbox-images:/var/lib/docker
+      # Same path as in the gateway: Hermes asks for bind mounts of each
+      # profile's sandbox directories under /opt/data, and the daemon resolves
+      # those paths in ITS filesystem.
+      - hermes-data:/opt/data
+    networks: [sandbox-egress]
+    healthcheck:
+      test: ["CMD", "docker", "-H", "unix:///run/dockerd/docker.sock", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: ${SANDBOX_HOST_MEMORY:-12g}
+
+  sandbox-guard:
+    build: images/sandbox-guard
+    image: hermes-family/sandbox-guard
+    restart: unless-stopped
+    depends_on:
+      sandbox-host:
+        condition: service_healthy
+    user: "0:10000"             # owner of the real socket; group of the gateway's `hermes` user
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]  # look up (never write) paths in the data volume
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    network_mode: none
+    volumes:
+      - sandbox-daemon:/run/dockerd
+      - sandbox-run:/run/sandbox
+      - hermes-data:/opt/data:ro          # to resolve symlinks in bind-mount requests
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.socket(socket.AF_UNIX).connect('/run/sandbox/docker.sock')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  gateway:
+    <<: *hermes
+    command: gateway run
+    depends_on:
+      sandbox-guard:
+        condition: service_healthy
+    environment:
+      <<: *hermes-env
+      # Sign-in for the admin Webapp (every profile, plus watching and taking
+      # over each bot's screen).
+      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${ADMIN_USERNAME:?run scripts/family.py init}
+      HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${ADMIN_PASSWORD:?run scripts/family.py init}
+      HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${ADMIN_SESSION_SECRET:?run scripts/family.py init}
+    volumes:
+      - hermes-data:/opt/data
+      - sandbox-run:/run/sandbox
+      - family-config:/etc/family   # written by scripts/family.py; read by door and dashboards
+    ports:
+      # The family door: the one address everyone opens.
+      - "${FAMILY_BIND:-0.0.0.0}:${FAMILY_PORT:-8080}:8080"
+      # Admin Webapp: this machine only, unless you change ADMIN_BIND.
+      - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-9120}:9120"
+    networks: [gateway-net]
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /opt/data/gateway.sock"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    deploy:
+      resources:
+        limits:
+          memory: ${GATEWAY_MEMORY:-6g}
+
+  dashboards:
+    <<: *hermes
+    depends_on:
+      gateway:
+        condition: service_healthy
+    # Shares the gateway's network and process namespaces, as Hermes requires
+    # for a dashboard that runs beside the gateway.
+    network_mode: service:gateway
+    pid: service:gateway
+    init: true
+    user: "10000:10000"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        test -s /etc/family/members || { echo "no members yet: run scripts/family.py apply"; exec sleep infinity; }
+        while read -r name port; do
+          ( while :; do
+              hermes -p "$$name" dashboard --isolated --host 127.0.0.1 --port "$$port" --no-open --skip-build
+              sleep 3
+            done ) &
+        done < /etc/family/members
+        wait
+    volumes:
+      - hermes-data:/opt/data
+      - sandbox-run:/run/sandbox
+      - family-config:/etc/family:ro
+
+  door:
+    image: caddy:${CADDY_TAG:-2-alpine}
+    restart: unless-stopped
+    depends_on:
+      gateway:
+        condition: service_healthy
+    network_mode: service:gateway
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        test -s /etc/family/Caddyfile || { echo "no logins yet: run scripts/family.py apply"; exec sleep infinity; }
+        exec caddy run --config /etc/family/Caddyfile --adapter caddyfile
+    volumes:
+      - family-config:/etc/family:ro
+      - door-state:/data
+
+networks:
+  gateway-net:
+  sandbox-egress:
+
+volumes:
+  hermes-data:      # all Hermes state: profiles, keys, sessions, memory
+  sandbox-daemon:   # the real Docker socket (sandbox-host and sandbox-guard only)
+  sandbox-run:      # the filtered socket the gateway uses
+  sandbox-images:   # sandbox images and container layers
+  family-config:    # generated: member logins (hashed) and dashboard ports
+  door-state:       # Caddy's own state

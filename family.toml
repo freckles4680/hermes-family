@@ -1,0 +1,50 @@
+# The family. Edit this file, then run:  python scripts/family.py apply
+#
+# Every entry becomes a Hermes profile ("bot") with its own memory, skills,
+# chats, sandbox container, desktop screen and browser logins. Re-running
+# `apply` is safe: it only adds what is missing and re-applies these settings.
+# Removing a member here does not delete their profile (see README).
+
+[defaults]
+# Per-profile sandbox limits. A bot with its screen and a browser open uses
+# about 1.5 GB, so 4 GB leaves room for real work.
+sandbox_memory_mb = 4096
+sandbox_cpus = 2
+# true: the bot's own browsing happens in a visible Chromium on its screen,
+# so you can watch it and take over for logins and CAPTCHAs.
+headed_browser = true
+screen_geometry = "1440x900"
+# Chat surfaces where bots may message each other with the a2a_* tools.
+# "cli" covers the web dashboards. Add "telegram", "discord", ... once a
+# profile has that platform connected.
+messaging_platforms = ["cli"]
+
+# The hub is Hermes's built-in default profile: the shared household bot.
+# It has no login of its own at the family door; the admin reaches it through
+# the admin Webapp.
+[hub]
+title = "Hub"
+description = "The shared household assistant. Knows the family calendar, chores and shopping, and passes messages between everyone's bots."
+
+# One block per person. `name` is both the profile name and the login name at
+# the family door: lowercase letters, digits and hyphens.
+[[member]]
+name = "mom"
+title = "Mom's assistant"
+description = "Mom's personal assistant: scheduling, travel planning, and school logistics."
+
+[[member]]
+name = "dad"
+title = "Dad's assistant"
+description = "Dad's personal assistant: home IT, finances, and car maintenance."
+
+[[member]]
+name = "kid"
+title = "Kid's study buddy"
+description = "A patient homework helper and reading companion."
+# Optional: replaces the default SOUL.md (the bot's personality and rules).
+soul = """
+You are a friendly, patient study buddy for a school-age child.
+Explain things simply, encourage curiosity, and never do the homework for them:
+guide them to the answer instead. Keep everything age-appropriate.
+"""
