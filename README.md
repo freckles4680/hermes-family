@@ -77,6 +77,16 @@ docker compose exec gateway hermes setup
 starts as a copy of the hub's settings and keys. (To give one person a different model or key later:
 `docker compose exec gateway hermes -p wife model`.)
 
+Using a custom (OpenAI-compatible) endpoint, or want the same model for everyone? Skip `hermes setup` and
+fill in these lines in `.env` instead (`init` adds them, empty); step 3 applies them to the hub and every
+member, and again whenever you change them:
+
+```
+MODEL_BASE_URL=https://my-endpoint.example/v1
+MODEL_NAME=my-model
+MODEL_API_KEY=your-key
+```
+
 **3. Create the family.**
 
 ```bash

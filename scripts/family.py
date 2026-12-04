@@ -127,11 +127,23 @@ BIND_NOTE = """
 BIND_IP=
 """
 
+MODEL_NOTE = """
+# Optional: one model for the hub and every member, applied by `apply`.
+# For a custom (OpenAI-compatible) endpoint fill in all three. Left empty,
+# each profile keeps whatever `hermes model` set for it.
+MODEL_BASE_URL=
+MODEL_NAME=
+MODEL_API_KEY=
+"""
+
 
 def ensure_bind_line() -> None:
     if ENV_FILE.exists() and "BIND_IP" not in read_env():
         with ENV_FILE.open("a", encoding="utf-8", newline="\n") as f:
             f.write(BIND_NOTE)
+    if ENV_FILE.exists() and "MODEL_BASE_URL" not in read_env():
+        with ENV_FILE.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(MODEL_NOTE)
 
 
 def addresses(env: dict[str, str]) -> tuple[str, str]:
@@ -310,6 +322,25 @@ def profile_settings(defaults: dict) -> list[tuple[str, str]]:
     ]
 
 
+def model_settings(env: dict[str, str]) -> list[tuple[str, str]]:
+    """The shared model from .env (MODEL_*), as Hermes config keys. Empty when unset."""
+    base_url, model, key = (env.get(k, "") for k in ("MODEL_BASE_URL", "MODEL_NAME", "MODEL_API_KEY"))
+    out = []
+    if base_url:
+        # An OpenAI-compatible endpoint. The URL goes in before the key: Hermes
+        # ties a saved key to the endpoint it is for.
+        out += [("model.provider", env.get("MODEL_PROVIDER") or "custom"), ("model.base_url", base_url)]
+    elif env.get("MODEL_PROVIDER"):
+        out.append(("model.provider", env["MODEL_PROVIDER"]))
+    if model:
+        out.append(("model.default", model))
+    if key:
+        # Hermes keeps the key in the profile's own .env inside the data
+        # volume and stores only a reference to it in config.yaml.
+        out.append(("model.api_key", key))
+    return out
+
+
 # Adds `ui_meta: {hermes-bots: {}}` to profile.yaml unless it is already there.
 MARK_BOT_MODE = r"""
 import pathlib, re, sys
@@ -335,6 +366,8 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
         hermes(name, "config", "unset", "A2A_PEER_TOKENS", check=False)
     say(f"  {label}: applying settings")
     for key, value in profile_settings(family["defaults"]):
+        hermes(name, "config", "set", key, value)
+    for key, value in model_settings(env):
         hermes(name, "config", "set", key, value)
     if spec.get("description"):
         hermes("default", "profile", "describe", name, "--text", spec["description"])
