@@ -101,6 +101,9 @@ MODEL_API_KEY=your-key
 
 - **Family members** open `http://<this machine>:8080` and sign in with their own name and password. They
   land in their own bot's dashboard and cannot open anyone else's.
+- **Family members, shared view:** the same name and password at `http://<this machine>:9121` open the
+  Hermes Webapp: *everyone's* bots, chats and live screens. Anyone with a family login can see and drive
+  every bot there, so only hand logins to people you trust with all of them.
 - **You (admin)** open `http://localhost:9120` for the Hermes Webapp: every bot, plus each bot's live screen,
   where you can watch its browser and take over for logins and CAPTCHAs.
 
@@ -243,8 +246,12 @@ fully compromised gateway should have a hard time reaching the machine underneat
   is a convenience, not a tenant boundary: a determined member who is already signed in could craft
   requests that reach a sibling's data. Bots' own tools *are* separated (different containers). For hard
   separation between people, Hermes's answer is one instance per person, which is a different design.
-- **The door uses HTTP basic auth over plain HTTP.** Fine on a home network you trust; do not expose port
-  8080 to the internet. For remote access, use a VPN such as Tailscale or WireGuard rather than port
+- **The family Webapp (port 9121) has no separation between people.** Any member login there reaches
+  every bot, including watching and taking over its browser. Inside the Webapp everyone appears as the
+  same user; Hermes does not record which member did what. To switch it off, remove the `9121` line under
+  `ports:` in `compose.yaml`.
+- **The doors use HTTP basic auth over plain HTTP.** Fine on a home network you trust; do not expose ports
+  8080 or 9121 to the internet. For remote access, use a VPN such as Tailscale or WireGuard rather than port
   forwarding.
 - **API keys are shared by default**, because member profiles start as a copy of the hub's.
 - Keep `.env` and `backups/` private. Both are git-ignored.

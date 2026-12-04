@@ -146,14 +146,15 @@ def ensure_bind_line() -> None:
             f.write(MODEL_NOTE)
 
 
-def addresses(env: dict[str, str]) -> tuple[str, str]:
-    """(family door URL, admin Webapp URL) as the .env binds them."""
+def addresses(env: dict[str, str]) -> tuple[str, str, str]:
+    """(family door URL, family Webapp URL, admin Webapp URL) as the .env binds them."""
     shared = env.get("BIND_IP", "")
     door = env.get("FAMILY_BIND") or shared
     admin = env.get("ADMIN_BIND") or shared
     door_host = door if door and door != "0.0.0.0" else "<this machine>"
     admin_host = admin if admin and admin != "0.0.0.0" else ("<this machine>" if admin else "localhost")
     return (f"http://{door_host}:{env.get('FAMILY_PORT', '8080')}",
+            f"http://{door_host}:{env.get('WEBAPP_PORT', '9121')}",
             f"http://{admin_host}:{env.get('ADMIN_PORT', '9120')}")
 
 
@@ -300,6 +301,11 @@ def ensure_member_secrets(family: dict) -> dict[str, str]:
             new[env_key("LOGIN_PASSWORD", name)] = secrets.token_urlsafe(12)
         if env_key("BOT_TOKEN", name) not in env:
             new[env_key("BOT_TOKEN", name)] = secrets.token_urlsafe(32)
+    if "WEBAPP_DOOR_TOKEN" not in env:
+        new["WEBAPP_DOOR_TOKEN"] = secrets.token_urlsafe(32)
+    if env.get("ADMIN_PORT", "9120") == env.get("WEBAPP_PORT", "9121"):
+        die("ADMIN_PORT and WEBAPP_PORT in .env are the same port; the admin Webapp and the "
+            "family Webapp each need their own (defaults: 9120 and 9121)")
     if new:
         append_env(new)
         say(f"generated {len(new)} new secret(s) in {ENV_FILE.name}")
@@ -406,7 +412,7 @@ def configure_hub_services(family: dict, env: dict[str, str]) -> None:
     tokens = ",".join(f"{n}:{env[env_key('BOT_TOKEN', n)]}" for n in ["hub", *served])
     hermes("default", "config", "set", "A2A_PEER_TOKENS", tokens)
     hermes("default", "config", "set", "A2A_AGENT_NAME", family["hub"].get("title", "Hub"))
-    admin_url = addresses(env)[1].replace("<this machine>", "localhost")
+    admin_url = addresses(env)[2].replace("<this machine>", "localhost")
     for key, value in (("webapp.enabled", "true"), ("webapp.host", "0.0.0.0"), ("webapp.port", "9120"),
                        ("webapp.public_url", admin_url)):
         hermes("default", "config", "set", key, value)
@@ -436,6 +442,24 @@ CADDY_TAIL = """	}
 """
 
 
+# The family Webapp: the same member logins, in front of the Hermes Webapp.
+# Caddy checks the member's password, then vouches for them to the Webapp with
+# a token only it and the gateway hold; the Webapp's WebSocket takes that token
+# in the query string. Everyone who signs in here sees every bot.
+CADDY_WEBAPP = """:9121 {
+	basic_auth {
+%(users)s	}
+	@socket path /api/ws
+	uri @socket query token %(token)s
+	reverse_proxy 127.0.0.1:9120 {
+		header_up Host 127.0.0.1:9120
+		header_up Origin http://127.0.0.1:9120
+		header_up Authorization "Bearer %(token)s"
+	}
+}
+"""
+
+
 def configure_door(family: dict, env: dict[str, str]) -> dict[str, int]:
     say("  door: member logins")
     current = text(compose("exec", "-T", "gateway", "sh", "-c", "cat /etc/family/members 2>/dev/null || true"))
@@ -454,6 +478,8 @@ def configure_door(family: dict, env: dict[str, str]) -> dict[str, int]:
     caddyfile += "\tmap {http.auth.user.id} {upstream} {\n"
     caddyfile += "".join(f"\t\t{n} 127.0.0.1:{p}\n" for n, p in active.items())
     caddyfile += "\t\tdefault 127.0.0.1:1\n" + CADDY_TAIL
+    caddyfile += CADDY_WEBAPP % {"users": "".join(f"\t\t{n} {h}\n" for n, h in hashes.items()),
+                                 "token": env["WEBAPP_DOOR_TOKEN"]}
     write_in_gateway("/etc/family/Caddyfile", caddyfile, as_root=True)
     # All known ports stay recorded so a member who is removed and re-added keeps theirs.
     write_in_gateway("/etc/family/members", "".join(f"{n} {p}\n" for n, p in ports.items() if n in active), as_root=True)
@@ -526,8 +552,9 @@ def cmd_status(_: argparse.Namespace) -> None:
     say("")
     say(hermes("default", "profile", "list", check=False).strip())
     say("")
-    door_url, admin_url = addresses(env)
-    say(f"Family door : {door_url}   (one login per member: `{CMD} logins`)")
+    door_url, webapp_url, admin_url = addresses(env)
+    say(f"Family door : {door_url}   (each member's own bot; one login per member: `{CMD} logins`)")
+    say(f"Family Webapp: {webapp_url}   (same member logins; everyone's bots and screens)")
     say(f"Admin Webapp: {admin_url}   (all bots, screens and takeover)")
 
 
@@ -535,13 +562,16 @@ def cmd_logins(_: argparse.Namespace) -> None:
     env = read_env()
     family = load_family()
     say(f"{'who':<12} {'where':<28} {'username':<10} password")
-    door_url, admin_url = addresses(env)
+    door_url, webapp_url, admin_url = addresses(env)
     say(f"{'admin':<12} {admin_url:<28} "
         f"{env.get('ADMIN_USERNAME', ''):<10} {env.get('ADMIN_PASSWORD', '')}")
     for member in family["member"]:
         name = member["name"]
         say(f"{name:<12} {door_url:<28} "
             f"{name:<10} {env.get(env_key('LOGIN_PASSWORD', name), '(run apply)')}")
+    say("")
+    say(f"Members use the same name and password at {webapp_url} for the shared Webapp: "
+        "everyone's bots and screens.")
 
 
 def cmd_update(args: argparse.Namespace) -> None:

@@ -91,6 +91,9 @@ services:
       HERMES_DASHBOARD_BASIC_AUTH_USERNAME: ${ADMIN_USERNAME:?run scripts/family.py init}
       HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${ADMIN_PASSWORD:?run scripts/family.py init}
       HERMES_DASHBOARD_BASIC_AUTH_SECRET: ${ADMIN_SESSION_SECRET:?run scripts/family.py init}
+      # Lets the family Webapp door (port 9121) vouch for a member it has
+      # already signed in. Never leaves the gateway's own loopback.
+      HERMES_DASHBOARD_SESSION_TOKEN: ${WEBAPP_DOOR_TOKEN:-}
     volumes:
       - hermes-data:/opt/data
       - sandbox-run:/run/sandbox
@@ -100,6 +103,7 @@ services:
       # the family door listens on every address and the admin Webapp only on
       # this machine. FAMILY_BIND / ADMIN_BIND override either one on its own.
       - "${FAMILY_BIND:-${BIND_IP:-0.0.0.0}}:${FAMILY_PORT:-8080}:8080"   # the family door
+      - "${FAMILY_BIND:-${BIND_IP:-0.0.0.0}}:${WEBAPP_PORT:-9121}:9121"   # the family Webapp
       - "${ADMIN_BIND:-${BIND_IP:-127.0.0.1}}:${ADMIN_PORT:-9120}:9120"    # the admin Webapp
     networks: [gateway-net]
     healthcheck:
