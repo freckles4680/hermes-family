@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and maintain the hermes-family deployment from family.toml.
 
-    python scripts/family.py init       create .env with generated secrets
+    python scripts/family.py init       ask who is in the family; write family.toml and .env
     python scripts/family.py apply      start the stack and (re)apply family.toml
     python scripts/family.py status     show services, profiles and addresses
     python scripts/family.py logins     print every login and password
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import getpass
 import json
 import re
 import secrets
@@ -97,7 +98,19 @@ def append_env(new: dict[str, str], header: str | None = None) -> None:
         f.write("\n".join(lines) + "\n")
 
 
-def load_family() -> dict:
+def set_env(values: dict[str, str]) -> None:
+    """Set keys in .env, replacing a line that already defines one."""
+    lines = ENV_FILE.read_text(encoding="utf-8").splitlines() if ENV_FILE.exists() else []
+    left = dict(values)
+    for i, line in enumerate(lines):
+        key = line.partition("=")[0].strip()
+        if key in left and not line.lstrip().startswith("#"):
+            lines[i] = f"{key}={left.pop(key)}"
+    lines += [f"{k}={v}" for k, v in left.items()]
+    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def load_family(require_members: bool = True) -> dict:
     if not FAMILY_FILE.exists():
         die(f"{FAMILY_FILE} not found")
     family = tomllib.loads(FAMILY_FILE.read_text(encoding="utf-8"))
@@ -108,27 +121,127 @@ def load_family() -> dict:
             die(f"member name {name!r} must be lowercase letters, digits or hyphens, and not one of {sorted(RESERVED)}")
     if len(set(names)) != len(names):
         die("member names must be unique")
+    if require_members and not members:
+        die("family.toml has no members yet. Run: python scripts/family.py init")
+    family["member"] = members
     family.setdefault("defaults", {})
     family.setdefault("hub", {})
     return family
 
 
+# --- the init questions -----------------------------------------------------
+
+PASSWORD_RE = re.compile(r"^[A-Za-z0-9._~!@%^*+=:,/?-]{8,}$")
+MEMBERS_NOTE = """# One block per person, written by `python scripts/family.py init` (you can also
+# edit by hand). `name` is both the profile name and the login name at the
+# family door. Optional per member: soul = \"\"\"...\"\"\" replaces the default
+# SOUL.md (the bot's personality and rules).
+"""
+
+
+def ask(question: str, default: str = "") -> str:
+    hint = f" [{default}]" if default else ""
+    return input(f"{question}{hint}: ").strip() or default
+
+
+def ask_yes(question: str, default: bool) -> bool:
+    answer = input(f"{question} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+    return default if not answer else answer.startswith("y")
+
+
+def ask_password(who: str) -> str | None:
+    """A chosen password, or None to have one generated."""
+    while True:
+        first = getpass.getpass(f"  Password for {who} (leave blank to generate one): ")
+        if not first:
+            return None
+        if not PASSWORD_RE.match(first):
+            say("    Use at least 8 characters: letters, digits and . _ ~ ! @ % ^ * + = : , / ? -")
+            continue
+        if getpass.getpass("  Repeat it: ") == first:
+            return first
+        say("    The two entries differ; try again.")
+
+
+def toml_member(member: dict) -> str:
+    block = "[[member]]\n" + "".join(
+        f"{key} = {json.dumps(member[key], ensure_ascii=False)}\n"
+        for key in ("name", "title", "description") if member.get(key))
+    if member.get("soul"):
+        soul = member["soul"].strip().replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
+        block += f'soul = """\n{soul}\n"""\n'
+    return block
+
+
+def write_members(members: list[dict]) -> None:
+    """Rewrite the member blocks, keeping everything above them (defaults, hub) as it is."""
+    current = FAMILY_FILE.read_text(encoding="utf-8")
+    head = current.split("[[member]]", 1)[0]
+    head = head.split("# One block per person", 1)[0].rstrip() + "\n\n"
+    FAMILY_FILE.write_text(head + MEMBERS_NOTE + "\n" + "\n".join(toml_member(m) for m in members),
+                           encoding="utf-8", newline="\n")
+
+
+def prompt_family() -> dict[str, str]:
+    """Ask who is in the family and write family.toml. Returns chosen passwords as .env entries."""
+    family = load_family(require_members=False)
+    members: list[dict] = family["member"]
+    passwords: dict[str, str] = {}
+
+    say("\nWho is in the family? Each person gets their own bot, sandbox and login.")
+    if members:
+        say("Currently in family.toml: " + ", ".join(m["name"] for m in members))
+        if not ask_yes("Keep these and add more?", True):
+            members = []
+    while True:
+        say("")
+        name = ask(f"Login name for person {len(members) + 1} (blank to finish)").lower()
+        if not name:
+            if members:
+                break
+            say("  Add at least one person.")
+            continue
+        if not NAME_RE.match(name) or name in RESERVED:
+            say(f"  Use lowercase letters, digits or hyphens, starting with a letter; not one of {sorted(RESERVED)}.")
+            continue
+        if any(m["name"] == name for m in members):
+            say(f"  {name} is already in the family.")
+            continue
+        title = ask("  Bot title", f"{name.capitalize()}'s assistant")
+        description = ask("  What should this bot help with? (other bots read this to decide who to ask)",
+                          f"{name.capitalize()}'s personal assistant.")
+        members.append({"name": name, "title": title, "description": description})
+        if password := ask_password(name):
+            passwords[env_key("LOGIN_PASSWORD", name)] = password
+
+    write_members(members)
+    say(f"\nwrote {len(members)} member(s) to {FAMILY_FILE.name}: " + ", ".join(m["name"] for m in members))
+    if ask_yes("Choose your own admin password? (otherwise one is generated)", False):
+        if password := ask_password("admin"):
+            passwords["ADMIN_PASSWORD"] = password
+    return passwords
+
+
 # --- commands ---------------------------------------------------------------
 
 
-def cmd_init(_: argparse.Namespace) -> None:
+def cmd_init(args: argparse.Namespace) -> None:
+    interactive = sys.stdin.isatty() and not getattr(args, "no_prompt", False)
+    chosen = prompt_family() if interactive else {}
+    if not ENV_FILE.exists():
+        ENV_FILE.write_text("# Generated by scripts/family.py. Keep this file private; never commit it.\n",
+                            encoding="utf-8", newline="\n")
     env = read_env()
-    new = {k: v for k, v in {
+    generated = {k: v for k, v in {
         "ADMIN_USERNAME": "admin",
         "ADMIN_PASSWORD": secrets.token_urlsafe(18),
         "ADMIN_SESSION_SECRET": secrets.token_hex(32),
-    }.items() if k not in env}
-    if new:
-        header = None if ENV_FILE.exists() else "Generated by scripts/family.py. Keep this file private; never commit it."
-        append_env(new, header)
-        say(f"wrote {', '.join(new)} to {ENV_FILE.name}")
+    }.items() if k not in env and k not in chosen}
+    if chosen or generated:
+        set_env({**generated, **chosen})
+        say(f"wrote {', '.join([*generated, *chosen])} to {ENV_FILE.name}")
     ensure_member_secrets(load_family())
-    say("ready. Next: python scripts/family.py apply")
+    say("ready. See every login with: python scripts/family.py logins\nNext: python scripts/family.py apply")
 
 
 def ensure_member_secrets(family: dict) -> dict[str, str]:
@@ -414,7 +527,10 @@ def cmd_restore(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, fn in (("init", cmd_init), ("apply", cmd_apply), ("status", cmd_status), ("logins", cmd_logins),
+    init = sub.add_parser("init")
+    init.add_argument("--no-prompt", action="store_true", help="keep family.toml as it is and only generate secrets")
+    init.set_defaults(fn=cmd_init)
+    for name, fn in (("apply", cmd_apply), ("status", cmd_status), ("logins", cmd_logins),
                      ("update", cmd_update), ("backup", cmd_backup)):
         sub.add_parser(name).set_defaults(fn=fn)
     restore = sub.add_parser("restore")
