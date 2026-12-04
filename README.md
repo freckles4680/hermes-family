@@ -42,14 +42,16 @@ git clone https://github.com/freckles4680/hermes-family.git
 cd hermes-family
 ```
 
-```bash
-python scripts/family.py init
-```
-
-Already have a copy? Bring it up to date first, from inside the folder:
+Already have a copy? Skip the clone and bring it up to date instead, from inside the folder:
 
 ```bash
 git pull
+```
+
+Then start the setup:
+
+```bash
+python scripts/family.py init
 ```
 
 It asks for each person's login name, a title and one line on what their bot should help with, and
