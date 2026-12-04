@@ -303,9 +303,12 @@ def ensure_member_secrets(family: dict) -> dict[str, str]:
             new[env_key("BOT_TOKEN", name)] = secrets.token_urlsafe(32)
     if "WEBAPP_DOOR_TOKEN" not in env:
         new["WEBAPP_DOOR_TOKEN"] = secrets.token_urlsafe(32)
-    if env.get("ADMIN_PORT", "9120") == env.get("WEBAPP_PORT", "9121"):
-        die("ADMIN_PORT and WEBAPP_PORT in .env are the same port; the admin Webapp and the "
-            "family Webapp each need their own (defaults: 9120 and 9121)")
+    ports = {"FAMILY_PORT": env.get("FAMILY_PORT") or "8080", "WEBAPP_PORT": env.get("WEBAPP_PORT") or "9121",
+             "ADMIN_PORT": env.get("ADMIN_PORT") or "9120"}
+    for a, b in (("FAMILY_PORT", "WEBAPP_PORT"), ("FAMILY_PORT", "ADMIN_PORT"), ("WEBAPP_PORT", "ADMIN_PORT")):
+        if ports[a] == ports[b]:
+            die(f"{a} and {b} are both port {ports[a]} in .env. The family door (default 8080), the family "
+                "Webapp (default 9121) and the admin Webapp (default 9120) each need their own port.")
     if new:
         append_env(new)
         say(f"generated {len(new)} new secret(s) in {ENV_FILE.name}")
