@@ -1,0 +1,11 @@
+# Optional and UNTESTED: run the sandbox daemon without `privileged`, using the
+# Sysbox runtime (https://github.com/nestybox/sysbox), Linux hosts only.
+#
+#   docker compose -f compose.yaml -f compose.sysbox.yaml up -d
+#
+# Add `COMPOSE_FILE=compose.yaml:compose.sysbox.yaml` to .env (use `;` instead
+# of `:` on Windows) so scripts/family.py uses it too.
+services:
+  sandbox-host:
+    privileged: false
+    runtime: sysbox-runc

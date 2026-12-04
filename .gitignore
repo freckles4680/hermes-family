@@ -1,0 +1,7 @@
+# Secrets and generated logins. Never commit.
+.env
+
+# Backups contain API keys and chats.
+backups/
+
+__pycache__/
