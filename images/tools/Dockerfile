@@ -1,0 +1,12 @@
+# Runs scripts/family.py for machines without Python 3.11+: Python plus the
+# Docker CLI with its Compose and Buildx plugins, copied from the official
+# images. Used only by the `family` launchers.
+ARG DOCKER_CLI_TAG=29-cli
+FROM docker:${DOCKER_CLI_TAG} AS docker
+
+FROM python:3.13-alpine
+COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
+ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+WORKDIR /work
+ENTRYPOINT ["python3", "scripts/family.py"]

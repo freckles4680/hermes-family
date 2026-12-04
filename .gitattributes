@@ -1,0 +1,4 @@
+# Scripts that run inside Linux containers must keep LF line endings, even
+# when the repository is checked out on Windows.
+* text=auto eol=lf
+*.ps1 text eol=crlf

@@ -1,0 +1,45 @@
+# Launcher for scripts/family.py on Windows PowerShell:  .\family.ps1 init
+#
+# Uses Python 3.11+ if this machine has one (as py, python or python3).
+# Otherwise it runs the same script in a small container, so Docker Desktop is
+# all you need. Set $env:FAMILY_USE_DOCKER = "1" to force the container.
+$ErrorActionPreference = "Stop"
+Set-Location -LiteralPath $PSScriptRoot
+$env:FAMILY_CMD = ".\family.ps1"
+
+function Test-Python([string[]]$Command) {
+    $exe = $Command[0]
+    $rest = @($Command | Select-Object -Skip 1)
+    if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { return $false }
+    try {
+        & $exe @rest -c "import sys; sys.exit(sys.version_info < (3, 11))" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+
+if ($env:FAMILY_USE_DOCKER -ne "1") {
+    # `py -3` first: on Windows a bare `python` is often the Microsoft Store stub.
+    foreach ($candidate in @(@("py", "-3"), @("python"), @("python3"))) {
+        if (Test-Python $candidate) {
+            $exe = $candidate[0]
+            $rest = @($candidate | Select-Object -Skip 1)
+            & $exe @rest scripts/family.py @args
+            exit $LASTEXITCODE
+        }
+    }
+    Write-Host "family: no Python 3.11+ found; running in a container instead."
+}
+
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    Write-Error "family: Docker is not installed or not on PATH."
+}
+docker build -q -t hermes-family/tools images/tools | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Error "family: could not build the tools image. Is Docker Desktop running?" }
+
+$tty = @()
+if (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) { $tty = @("-t") }
+docker run --rm -i @tty `
+    -e FAMILY_CMD `
+    -v "${PWD}:/work" -v "//var/run/docker.sock:/var/run/docker.sock" `
+    hermes-family/tools @args
+exit $LASTEXITCODE

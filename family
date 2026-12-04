@@ -1,0 +1,35 @@
+#!/bin/sh
+# Launcher for scripts/family.py on Linux, macOS and WSL:  ./family init
+#
+# Uses Python 3.11+ if this machine has one (as python3 or python). Otherwise
+# it runs the same script in a small container, so Docker is all you need.
+# Set FAMILY_USE_DOCKER=1 to force the container.
+set -eu
+cd "$(dirname "$0")"
+export FAMILY_CMD="./family"
+
+if [ "${FAMILY_USE_DOCKER:-0}" != "1" ]; then
+	for py in python3 python; do
+		if command -v "$py" >/dev/null 2>&1 &&
+			"$py" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+			exec "$py" scripts/family.py "$@"
+		fi
+	done
+	echo "family: no Python 3.11+ found; running in a container instead." >&2
+fi
+
+command -v docker >/dev/null 2>&1 || { echo "family: Docker is not installed or not on PATH." >&2; exit 1; }
+sock="${DOCKER_SOCKET:-/var/run/docker.sock}"
+[ -S "$sock" ] || { echo "family: Docker socket $sock not found. Is Docker running?" >&2; exit 1; }
+docker build -q -t hermes-family/tools images/tools >/dev/null
+
+tty=""
+[ -t 0 ] && [ -t 1 ] && tty="-t"
+# Run as you, so .env, family.toml and backups stay owned by you; the extra
+# group is the one that may use the Docker socket.
+sock_gid="$(stat -c %g "$sock" 2>/dev/null || stat -f %g "$sock")"
+exec docker run --rm -i $tty \
+	--user "$(id -u):$(id -g)" --group-add "$sock_gid" \
+	-e FAMILY_CMD \
+	-v "$PWD:/work" -v "$sock:/var/run/docker.sock" \
+	hermes-family/tools "$@"

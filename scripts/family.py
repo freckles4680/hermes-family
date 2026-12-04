@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Build and maintain the hermes-family deployment from family.toml.
 
-    python scripts/family.py init       ask who is in the family; write family.toml and .env
-    python scripts/family.py apply      start the stack and (re)apply family.toml
-    python scripts/family.py status     show services, profiles and addresses
-    python scripts/family.py logins     print every login and password
-    python scripts/family.py update     pull newer official images, then apply
-    python scripts/family.py backup     save all Hermes state to backups/
-    python scripts/family.py restore F  replace all Hermes state from a backup
+    ./family init       ask who is in the family; write family.toml and .env
+    ./family apply      start the stack and (re)apply family.toml
+    ./family status     show services, profiles and addresses
+    ./family logins     print every login and password
+    ./family update     pull newer official images, then apply
+    ./family backup     save all Hermes state to backups/
+    ./family restore F  replace all Hermes state from a backup
 
-Needs Python 3.11+ and Docker with the Compose plugin. Standard library only,
-so it runs the same from PowerShell, macOS or Linux.
+Start it through the launchers (`./family`, or `.\family.ps1` in PowerShell):
+they find a Python 3.11+ on this machine or run this file in a container.
+Standard library only; needs Docker with the Compose plugin.
 """
 
 from __future__ import annotations
@@ -19,12 +20,20 @@ import argparse
 import datetime as dt
 import getpass
 import json
+import os
 import re
 import secrets
 import subprocess
 import sys
 import time
-import tomllib
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python older than 3.11
+    sys.exit("This script needs Python 3.11 or newer. Run it through the launcher instead, which\n"
+             "uses a container when this machine's Python is too old:\n"
+             "    ./family init          (Linux, macOS)\n"
+             "    .\\family.ps1 init      (Windows PowerShell)")
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +42,7 @@ FAMILY_FILE = ROOT / "family.toml"
 SANDBOX_IMAGE = "nousresearch/hermes-sandbox:desktop"
 A2A_PORT = 9900
 FIRST_DASHBOARD_PORT = 9201
+CMD = os.environ.get("FAMILY_CMD", "python scripts/family.py")  # how the user started us, for hints
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 RESERVED = {"default", "hub", "admin", "hermes"}
 
@@ -122,7 +132,7 @@ def load_family(require_members: bool = True) -> dict:
     if len(set(names)) != len(names):
         die("member names must be unique")
     if require_members and not members:
-        die("family.toml has no members yet. Run: python scripts/family.py init")
+        die(f"family.toml has no members yet. Run: {CMD} init")
     family["member"] = members
     family.setdefault("defaults", {})
     family.setdefault("hub", {})
@@ -132,7 +142,7 @@ def load_family(require_members: bool = True) -> dict:
 # --- the init questions -----------------------------------------------------
 
 PASSWORD_RE = re.compile(r"^[A-Za-z0-9._~!@%^*+=:,/?-]{8,}$")
-MEMBERS_NOTE = """# One block per person, written by `python scripts/family.py init` (you can also
+MEMBERS_NOTE = """# One block per person, written by the `init` command (you can also
 # edit by hand). `name` is both the profile name and the login name at the
 # family door. Optional per member: soul = \"\"\"...\"\"\" replaces the default
 # SOUL.md (the bot's personality and rules).
@@ -241,7 +251,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         set_env({**generated, **chosen})
         say(f"wrote {', '.join([*generated, *chosen])} to {ENV_FILE.name}")
     ensure_member_secrets(load_family())
-    say("ready. See every login with: python scripts/family.py logins\nNext: python scripts/family.py apply")
+    say(f"ready. See every login with: {CMD} logins\nNext: {CMD} apply")
 
 
 def ensure_member_secrets(family: dict) -> dict[str, str]:
@@ -456,7 +466,7 @@ def cmd_status(_: argparse.Namespace) -> None:
     say("")
     say(hermes("default", "profile", "list", check=False).strip())
     say("")
-    say(f"Family door : http://<this machine>:{env.get('FAMILY_PORT', '8080')}   (one login per member: `family.py logins`)")
+    say(f"Family door : http://<this machine>:{env.get('FAMILY_PORT', '8080')}   (one login per member: `{CMD} logins`)")
     say(f"Admin Webapp: http://localhost:{env.get('ADMIN_PORT', '9120')}        (all bots, screens and takeover)")
 
 

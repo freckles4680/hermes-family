@@ -1,4 +1,4 @@
-# The family. Edit this file, then run:  python scripts/family.py apply
+# The family. Edit this file, then run:  ./family apply
 #
 # Every entry becomes a Hermes profile ("bot") with its own memory, skills,
 # chats, sandbox container, desktop screen and browser logins. Re-running

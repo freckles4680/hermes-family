@@ -29,8 +29,12 @@ one script.
 
 ## Quick start
 
-You need Docker with the Compose plugin, Python 3.11+, and roughly 8 GB of RAM plus 15 GB of disk.
-The commands are the same in PowerShell, macOS and Linux.
+You need Docker with the Compose plugin, and roughly 8 GB of RAM plus 15 GB of disk. That is all.
+
+Everything is driven by one launcher: `./family` on Linux, macOS and WSL, and `.\family.ps1` in Windows
+PowerShell (use it wherever this page says `./family`). It uses Python 3.11 or newer if your machine has
+one; if not, it runs the same script in a small container, so you never need to install Python or set up
+a virtual environment.
 
 **1. Get the code and start the setup.**
 
@@ -51,7 +55,7 @@ git pull
 Then start the setup:
 
 ```bash
-python scripts/family.py init
+./family init
 ```
 
 It asks for each person's login name, a title and one line on what their bot should help with, and
@@ -76,13 +80,13 @@ starts as a copy of the hub's settings and keys. (To give one person a different
 **3. Create the family.**
 
 ```bash
-python scripts/family.py apply
+./family apply
 ```
 
 **4. Hand out logins.**
 
 ```bash
-python scripts/family.py logins
+./family logins
 ```
 
 - **Family members** open `http://<this machine>:8080` and sign in with their own name and password. They
@@ -96,12 +100,12 @@ Passwords live in `.env`. To change one, edit its `LOGIN_PASSWORD_<NAME>` line a
 
 | Task | Command |
 |---|---|
-| Add a member | `python scripts/family.py init`, then `python scripts/family.py apply` |
-| Change a member or the sandbox limits | edit `family.toml`, then `python scripts/family.py apply` |
-| See what is running | `python scripts/family.py status` |
-| Update Hermes | `python scripts/family.py update` |
-| Back up everything | `python scripts/family.py backup` |
-| Restore a backup | `python scripts/family.py restore backups/<file>` |
+| Add a member | `./family init`, then `./family apply` |
+| Change a member or the sandbox limits | edit `family.toml`, then `./family apply` |
+| See what is running | `./family status` |
+| Update Hermes | `./family update` |
+| Back up everything | `./family backup` |
+| Restore a backup | `./family restore backups/<file>` |
 | Chat with a bot from a terminal | `docker compose exec gateway hermes -p wife chat` |
 | Connect a bot to Telegram, Discord, ... | `docker compose exec gateway hermes -p wife gateway setup` |
 | Remove a member's login | delete their block, then `apply` (their profile and data are kept) |
@@ -137,7 +141,7 @@ git pull
 ```
 
 ```bash
-python scripts/family.py update
+./family update
 ```
 
 `git pull` never touches your `.env` or backups. If you edited `family.toml`, git keeps your edits and
@@ -165,7 +169,7 @@ Three things rebuild the whole deployment on any machine: this repository (with 
 `.env`, and a backup file.
 
 ```bash
-python scripts/family.py restore backups/<file>
+./family restore backups/<file>
 ```
 
 Without a backup, `init` + `hermes setup` + `apply` gives you the same family with empty memories.
@@ -178,8 +182,11 @@ fully compromised gateway should have a hard time reaching the machine underneat
 
 **What is in place**
 
-- **No host access is configured.** No host directory and no host Docker socket is mounted anywhere. All
+- **No host access is configured.** No service mounts a host directory or the host's Docker socket. All
   state lives in named Docker volumes. Backups are the only thing written to the host, when you ask.
+  (The one exception is outside the stack: when your machine has no Python 3.11+, the `family` launcher
+  runs its script in a short-lived container that mounts this folder and your Docker socket, which is the
+  same access you have when you type `docker` yourself.)
 - **Each bot's tools run in its own container** with all Linux capabilities dropped except five harmless
   ones, `no-new-privileges`, and PID and memory limits. These are Hermes's defaults; the guard refuses a
   container that asks for more privilege.
@@ -245,7 +252,9 @@ platforms such as Telegram; Docker Desktop on Windows or macOS; the Sysbox varia
 |---|---|
 | `family.toml` | Your family, written by `init`; edit by hand for finer control |
 | `compose.yaml` | The five services |
+| `family`, `family.ps1` | The launchers: find Python 3.11+ or fall back to a container |
 | `scripts/family.py` | init / apply / status / logins / update / backup / restore |
+| `images/tools/` | The container the launchers fall back to (Python plus the Docker CLI) |
 | `images/sandbox-host/` | Official `docker:dind` plus the egress firewall |
 | `images/sandbox-guard/` | The Docker API allowlist proxy (`guard.py`, about 300 lines, no dependencies) |
 | `compose.sysbox.yaml` | Optional: run `sandbox-host` unprivileged under Sysbox |
