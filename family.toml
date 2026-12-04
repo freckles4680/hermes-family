@@ -29,22 +29,17 @@ description = "The shared household assistant. Knows the family calendar, chores
 # One block per person. `name` is both the profile name and the login name at
 # the family door: lowercase letters, digits and hyphens.
 [[member]]
-name = "mom"
-title = "Mom's assistant"
-description = "Mom's personal assistant: scheduling, travel planning, and school logistics."
+name = "husband"
+title = "Husband's assistant"
+description = "Husband's personal assistant."
 
 [[member]]
-name = "dad"
-title = "Dad's assistant"
-description = "Dad's personal assistant: home IT, finances, and car maintenance."
+name = "wife"
+title = "Wife's assistant"
+description = "Wife's personal assistant."
 
-[[member]]
-name = "kid"
-title = "Kid's study buddy"
-description = "A patient homework helper and reading companion."
-# Optional: replaces the default SOUL.md (the bot's personality and rules).
-soul = """
-You are a friendly, patient study buddy for a school-age child.
-Explain things simply, encourage curiosity, and never do the homework for them:
-guide them to the answer instead. Keep everything age-appropriate.
-"""
+# Optional, per member: `soul` replaces the default SOUL.md (the bot's
+# personality and rules).
+# soul = """
+# You are a calm, concise assistant. Ask before spending money or sending messages.
+# """
