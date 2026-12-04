@@ -32,13 +32,18 @@ one script.
 You need Docker with the Compose plugin, Python 3.11+, and roughly 8 GB of RAM plus 15 GB of disk.
 The commands are the same in PowerShell, macOS and Linux.
 
-**1. Describe your family.** Edit [`family.toml`](family.toml): one `[[member]]` block per person.
-
-**2. Start the stack and give the hub a model.**
+**1. Say who is in the family.**
 
 ```bash
 python scripts/family.py init
 ```
+
+It asks for each person's login name, a title and one line on what their bot should help with, and
+lets you type a password or have one generated. The answers go into [`family.toml`](family.toml)
+(people, sandbox limits) and `.env` (passwords). Run it again later to add people, or edit
+`family.toml` by hand. `init --no-prompt` keeps `family.toml` as it is and only generates secrets.
+
+**2. Start the stack and give the hub a model.**
 
 ```bash
 docker compose up -d --build
@@ -69,13 +74,14 @@ python scripts/family.py logins
 - **You (admin)** open `http://localhost:9120` for the Hermes Webapp: every bot, plus each bot's live screen,
   where you can watch its browser and take over for logins and CAPTCHAs.
 
-Passwords are generated into `.env`. To change one, edit its `LOGIN_PASSWORD_<NAME>` line and run `apply`.
+Passwords live in `.env`. To change one, edit its `LOGIN_PASSWORD_<NAME>` line and run `apply`.
 
 ## Everyday commands
 
 | Task | Command |
 |---|---|
-| Add or change a member | edit `family.toml`, then `python scripts/family.py apply` |
+| Add a member | `python scripts/family.py init`, then `python scripts/family.py apply` |
+| Change a member or the sandbox limits | edit `family.toml`, then `python scripts/family.py apply` |
 | See what is running | `python scripts/family.py status` |
 | Update Hermes | `python scripts/family.py update` |
 | Back up everything | `python scripts/family.py backup` |
@@ -213,7 +219,7 @@ platforms such as Telegram; Docker Desktop on Windows or macOS; the Sysbox varia
 
 | Path | What it is |
 |---|---|
-| `family.toml` | Your family: the only file you normally edit |
+| `family.toml` | Your family, written by `init`; edit by hand for finer control |
 | `compose.yaml` | The five services |
 | `scripts/family.py` | init / apply / status / logins / update / backup / restore |
 | `images/sandbox-host/` | Official `docker:dind` plus the egress firewall |
