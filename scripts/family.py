@@ -335,6 +335,8 @@ def profile_settings(defaults: dict) -> list[tuple[str, str]]:
         ("browser.headed", "true" if defaults.get("headed_browser", True) else "false"),
         # How long a bot waits for an answer to a question it asks; 0 = forever.
         ("agent.clarify_timeout", str(defaults.get("clarify_timeout_seconds", 0))),
+        # Whether chats show the model's reasoning ("thinking") at all.
+        ("display.show_reasoning", "true" if defaults.get("show_reasoning", False) else "false"),
     ]
 
 

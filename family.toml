@@ -17,6 +17,8 @@ screen_geometry = "1440x900"
 # How long a bot waits when it asks you a question before carrying on without
 # an answer. 0 = wait as long as it takes (Hermes's own default is 90).
 clarify_timeout_seconds = 0
+# false: chats show only the answer, not the model's reasoning ("thinking").
+show_reasoning = false
 # How many days a member stays signed in on a device.
 login_days = 30
 # Chat surfaces where bots may message each other with the a2a_* tools.
