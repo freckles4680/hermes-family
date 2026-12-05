@@ -254,9 +254,13 @@ fully compromised gateway should have a hard time reaching the machine underneat
   every bot, including watching and taking over its browser. Inside the Webapp everyone appears as the
   same user; Hermes does not record which member did what. To switch it off, remove the `9121` line under
   `ports:` in `compose.yaml`.
-- **The doors use HTTP basic auth over plain HTTP.** Fine on a home network you trust; do not expose ports
-  8080 or 9121 to the internet. For remote access, use a VPN such as Tailscale or WireGuard rather than port
-  forwarding.
+- **The doors have their own sign-in page.** A member signs in once per device and stays signed in for 30
+  days (`login_days` in `family.toml`); the same sign-in covers both doors. Changing a member's password
+  signs them out everywhere. Sessions are a signed cookie, so "sign out" (`/_family/logout`) forgets it on
+  that device only. Eight wrong passwords for a name pause that name for five minutes.
+- **The doors themselves speak plain HTTP.** Fine on a home network you trust; do not expose ports 8080 or
+  9121 to the internet. For access from elsewhere, or for an `https://` address (which bot screens
+  require), put a VPN such as Tailscale in front rather than port forwarding.
 - **API keys are shared by default**, because member profiles start as a copy of the hub's.
 - Keep `.env` and `backups/` private. Both are git-ignored.
 
@@ -285,7 +289,8 @@ platforms such as Telegram; Docker Desktop on Windows or macOS; the Sysbox varia
 | Path | What it is |
 |---|---|
 | `family.toml` | Your family, written by `init`; edit by hand for finer control |
-| `compose.yaml` | The five services |
+| `compose.yaml` | The six services |
+| `images/door-auth/` | The doors' sign-in page and session check (`auth.py`, no dependencies) |
 | `family`, `family.ps1` | The launchers: find Python 3.11+ or fall back to a container |
 | `scripts/family.py` | init / apply / status / logins / update / backup / restore |
 | `images/tools/` | The container the launchers fall back to (Python plus the Docker CLI) |

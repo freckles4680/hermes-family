@@ -4,6 +4,7 @@
 #                  serves every profile ("bot") in the family from one process.
 #                  One isolated dashboard per family member runs inside it
 #                  too, bound to loopback, as a supervised service.
+#   door-auth      The doors' sign-in page and session check.
 #   net            Holds the network address and the published ports. The
 #                  gateway and the door both live in its network, so either
 #                  can restart without the other losing its connection.
@@ -139,11 +140,28 @@ services:
       - "${FAMILY_BIND:-${BIND_IP:-0.0.0.0}}:${WEBAPP_PORT:-9121}:9121"   # the family Webapp
       - "${ADMIN_BIND:-${BIND_IP:-127.0.0.1}}:${ADMIN_PORT:-9120}:9120"    # the admin Webapp
 
+  door-auth:
+    build: images/door-auth
+    image: hermes-family/door-auth
+    restart: unless-stopped
+    depends_on:
+      net:
+        condition: service_started
+    network_mode: service:net        # listens on loopback there, for the door only
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    volumes:
+      - family-config:/etc/family:ro
+
   door:
     image: caddy:${CADDY_TAG:-2-alpine}
     restart: unless-stopped
     depends_on:
       net:
+        condition: service_started
+      door-auth:
         condition: service_started
       gateway:
         condition: service_healthy
