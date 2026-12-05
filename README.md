@@ -223,6 +223,10 @@ fully compromised gateway should have a hard time reaching the machine underneat
 - **The gateway never holds a real Docker socket.** `sandbox-guard` is an allowlist proxy: it forwards the
   calls Hermes needs and refuses privileged containers, extra capabilities, devices, host namespaces,
   mounts outside the data volume (including through symlinks), networks, volumes, builds and plugins.
+- **A restart of one part does not take the others down.** The network address and published ports belong
+  to a tiny `net` service that does nothing else; the gateway and the door both live in its network, and
+  the per-member dashboards are supervised inside the gateway. If the gateway crashes or is restarted, the
+  doors keep working once it is back.
 - **The real daemon has no network listener**, only a Unix socket that just the guard can open.
 
 **What you should know**

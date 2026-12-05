@@ -530,10 +530,10 @@ def cmd_apply(args: argparse.Namespace) -> None:
     configure_hub_services(family, env)
     configure_door(family, env)
 
-    say("restarting the gateway, dashboards and door to pick everything up...")
+    say("restarting the gateway and door to pick everything up...")
     compose("restart", "gateway")
     wait_for_gateway()
-    compose("up", "-d", "--force-recreate", "--no-deps", "dashboards", "door")
+    compose("up", "-d", "--force-recreate", "--no-deps", "door")
 
     say("opening each bot's permanent Bot Chat (needs a working model)...")
     failed = []
@@ -593,7 +593,7 @@ def cmd_backup(_: argparse.Namespace) -> None:
     out_dir.mkdir(exist_ok=True)
     target = out_dir / f"hermes-data-{dt.datetime.now():%Y%m%d-%H%M%S}.tar.gz"
     say("stopping Hermes briefly for a consistent copy...")
-    compose("stop", "dashboards", "door", "gateway")
+    compose("stop", "door", "gateway")
     try:
         with target.open("wb") as f:
             proc = subprocess.run(
@@ -619,7 +619,7 @@ def cmd_restore(args: argparse.Namespace) -> None:
         if answer.strip() != "restore":
             die("cancelled")
     compose("up", "-d", "--build", "sandbox-host", "sandbox-guard", quiet=False)
-    compose("stop", "dashboards", "door", "gateway", check=False)
+    compose("stop", "door", "gateway", check=False)
     with source.open("rb") as f:
         proc = subprocess.run(
             ["docker", "compose", "run", "--rm", "--no-deps", "-T", "-u", "0", "--entrypoint", "sh", "gateway", "-c",

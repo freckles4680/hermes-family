@@ -2,8 +2,11 @@
 #
 #   gateway        The single Hermes gateway (official image, unmodified). It
 #                  serves every profile ("bot") in the family from one process.
-#   dashboards     One isolated Hermes dashboard per family member, bound to
-#                  loopback inside the gateway's network namespace.
+#                  One isolated dashboard per family member runs inside it
+#                  too, bound to loopback, as a supervised service.
+#   net            Holds the network address and the published ports. The
+#                  gateway and the door both live in its network, so either
+#                  can restart without the other losing its connection.
 #   door           The one address the family opens. Each member signs in with
 #                  their own password and is routed to their own dashboard.
 #   sandbox-host   A private Docker daemon. Each profile's terminal, files,
@@ -84,6 +87,8 @@ services:
     depends_on:
       sandbox-guard:
         condition: service_healthy
+      net:
+        condition: service_started
     environment:
       <<: *hermes-env
       # Sign-in for the admin Webapp (every profile, plus watching and taking
@@ -97,15 +102,16 @@ services:
     volumes:
       - hermes-data:/opt/data
       - sandbox-run:/run/sandbox
-      - family-config:/etc/family   # written by scripts/family.py; read by door and dashboards
-    ports:
-      # BIND_IP (in .env) puts BOTH on one address of this machine. Without it
-      # the family door listens on every address and the admin Webapp only on
-      # this machine. FAMILY_BIND / ADMIN_BIND override either one on its own.
-      - "${FAMILY_BIND:-${BIND_IP:-0.0.0.0}}:${FAMILY_PORT:-8080}:8080"   # the family door
-      - "${FAMILY_BIND:-${BIND_IP:-0.0.0.0}}:${WEBAPP_PORT:-9121}:9121"   # the family Webapp
-      - "${ADMIN_BIND:-${BIND_IP:-127.0.0.1}}:${ADMIN_PORT:-9120}:9120"    # the admin Webapp
-    networks: [gateway-net]
+      - family-config:/etc/family   # written by scripts/family.py; read by the door and the dashboards
+    # The gateway shares the `net` service's network, where the ports are
+    # published and where the door reaches it on loopback.
+    network_mode: service:net
+    configs:
+      # One dashboard per member, run and restarted by the image's own
+      # supervisor alongside the gateway.
+      - source: family-dashboards
+        target: /etc/services.d/family-dashboards/run
+        mode: 0755
     healthcheck:
       test: ["CMD-SHELL", "test -S /opt/data/gateway.sock"]
       interval: 5s
@@ -116,41 +122,32 @@ services:
         limits:
           memory: ${GATEWAY_MEMORY:-6g}
 
-  dashboards:
-    <<: *hermes
-    depends_on:
-      gateway:
-        condition: service_healthy
-    # Shares the gateway's network and process namespaces, as Hermes requires
-    # for a dashboard that runs beside the gateway.
-    network_mode: service:gateway
-    pid: service:gateway
+  net:
+    image: caddy:${CADDY_TAG:-2-alpine}   # reused only because it is already here; it just sleeps
+    restart: unless-stopped
     init: true
-    user: "10000:10000"
-    entrypoint:
-      - /bin/sh
-      - -c
-      - |
-        test -s /etc/family/members || { echo "no members yet: run scripts/family.py apply"; exec sleep infinity; }
-        while read -r name port; do
-          ( while :; do
-              hermes -p "$$name" dashboard --isolated --host 127.0.0.1 --port "$$port" --no-open --skip-build
-              sleep 3
-            done ) &
-        done < /etc/family/members
-        wait
-    volumes:
-      - hermes-data:/opt/data
-      - sandbox-run:/run/sandbox
-      - family-config:/etc/family:ro
+    entrypoint: ["sleep", "infinity"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    networks: [gateway-net]
+    ports:
+      # BIND_IP (in .env) puts BOTH on one address of this machine. Without it
+      # the family door listens on every address and the admin Webapp only on
+      # this machine. FAMILY_BIND / ADMIN_BIND override either one on its own.
+      - "${FAMILY_BIND:-${BIND_IP:-0.0.0.0}}:${FAMILY_PORT:-8080}:8080"   # the family door
+      - "${FAMILY_BIND:-${BIND_IP:-0.0.0.0}}:${WEBAPP_PORT:-9121}:9121"   # the family Webapp
+      - "${ADMIN_BIND:-${BIND_IP:-127.0.0.1}}:${ADMIN_PORT:-9120}:9120"    # the admin Webapp
 
   door:
     image: caddy:${CADDY_TAG:-2-alpine}
     restart: unless-stopped
     depends_on:
+      net:
+        condition: service_started
       gateway:
         condition: service_healthy
-    network_mode: service:gateway
+    network_mode: service:net
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     entrypoint:
@@ -162,6 +159,23 @@ services:
     volumes:
       - family-config:/etc/family:ro
       - door-state:/data
+
+configs:
+  family-dashboards:
+    content: |
+      #!/command/with-contenv sh
+      # One isolated Hermes dashboard per family member, each on its own
+      # loopback port (the list is written by `family apply`).
+      export HOME=/opt/data
+      cd /opt/data
+      [ -s /etc/family/members ] || exec sleep infinity
+      while read -r name port; do
+        ( while :; do
+            s6-setuidgid hermes hermes -p "$$name" dashboard --isolated --host 127.0.0.1 --port "$$port" --no-open --skip-build
+            sleep 3
+          done ) &
+      done < /etc/family/members
+      wait
 
 networks:
   gateway-net:
