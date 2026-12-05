@@ -328,6 +328,8 @@ def profile_settings(defaults: dict) -> list[tuple[str, str]]:
         ("bot_desktop.placement", "terminal"),
         ("bot_desktop.geometry", str(defaults.get("screen_geometry", "1440x900"))),
         ("browser.headed", "true" if defaults.get("headed_browser", True) else "false"),
+        # How long a bot waits for an answer to a question it asks; 0 = forever.
+        ("agent.clarify_timeout", str(defaults.get("clarify_timeout_seconds", 0))),
     ]
 
 

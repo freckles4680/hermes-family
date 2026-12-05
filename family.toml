@@ -14,6 +14,9 @@ sandbox_cpus = 2
 # so you can watch it and take over for logins and CAPTCHAs.
 headed_browser = true
 screen_geometry = "1440x900"
+# How long a bot waits when it asks you a question before carrying on without
+# an answer. 0 = wait as long as it takes (Hermes's own default is 90).
+clarify_timeout_seconds = 0
 # Chat surfaces where bots may message each other with the a2a_* tools.
 # "cli" covers the web dashboards. Add "telegram", "discord", ... once a
 # profile has that platform connected.
