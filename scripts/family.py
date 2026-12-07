@@ -140,11 +140,12 @@ MODEL_API_KEY=
 """
 
 CONTEXT_NOTE = """
-# Optional: the context window of MODEL_NAME, in tokens, for every profile.
-# Hermes guesses it from a built-in table when the server does not say, and
-# can guess low (any "qwen..." model counts as 131072). Use the exact number
-# your server accepts (vLLM: its --max-model-len), or `auto` to read it from
-# the server's model list during `apply`. Applies to MODEL_NAME only.
+# Optional: pin the context window (in tokens) of the model each profile
+# uses, whether set above or inside Hermes. Hermes guesses it from a built-in
+# table when it can't tell, and can guess low (any "qwen..." model counts as
+# 131072). `auto` asks the model's server during `apply` (vLLM reports its
+# --max-model-len); a number is used as given. Re-run `apply` after switching
+# a profile to another model so that model is pinned too.
 MODEL_CONTEXT_LENGTH=
 """
 
@@ -369,64 +370,101 @@ def model_settings(env: dict[str, str]) -> list[tuple[str, str]]:
     return out
 
 
-# Asks the model server (from inside the gateway, which can reach it) for
-# MODEL_NAME's context window: vLLM lists it as `max_model_len` in /models.
-# The API key arrives on stdin so it never shows in a process list.
-SERVER_CONTEXT = r"""
-import json, sys, urllib.request
-base, model = sys.argv[1].rstrip("/"), sys.argv[2]
-key = sys.stdin.read().strip()
-req = urllib.request.Request(base + "/models", headers={"Authorization": "Bearer " + key} if key else {})
-with urllib.request.urlopen(req, timeout=20) as r:
-    data = json.load(r).get("data", [])
-for m in data:
-    if m.get("id") == model:
-        print(m.get("max_model_len") or m.get("context_length") or m.get("context_window") or "")
-        break
+# Runs inside the gateway as the profile (HERMES_HOME), with Hermes's own
+# config and credential resolution, so it works whether the model was set by
+# the MODEL_* lines in .env or inside Hermes (`hermes model`, the Webapp).
+# argv: "probe" -> the profile's model, provider and, if its server lists it,
+# the model's context window (vLLM: max_model_len in /models); "check" -> the
+# context window Hermes now resolves for that model. The API key is used for
+# the request only and never printed.
+PROFILE_MODEL = r"""
+import json, os, sys, urllib.request
+from hermes_cli.env_loader import load_hermes_dotenv
+load_hermes_dotenv(hermes_home=os.environ["HERMES_HOME"])
+from hermes_cli.config import load_config
+cfg = load_config() or {}
+m = cfg.get("model") or {}
+model, provider, base = m.get("default") or m.get("model") or "", m.get("provider") or "", m.get("base_url") or ""
+out = {"model": model, "provider": provider}
+if sys.argv[1] == "probe" and model:
+    try:
+        from hermes_cli.runtime_provider import resolve_runtime_provider
+        rt = resolve_runtime_provider(target_model=model)
+        base, key = rt.get("base_url") or base, rt.get("api_key") or ""
+        headers = {"Authorization": "Bearer " + key} if key else {}
+        req = urllib.request.Request(base.rstrip("/") + "/models", headers=headers)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            for item in json.load(r).get("data", []):
+                if item.get("id") == model:
+                    n = item.get("max_model_len") or item.get("context_length") or item.get("context_window")
+                    out["server"] = int(n) if n else None
+    except Exception as e:
+        out["server_error"] = type(e).__name__
+if sys.argv[1] == "check" and model:
+    from agent.model_metadata import get_model_context_length
+    cl = m.get("context_length")
+    out["resolved"] = get_model_context_length(model, base_url=base, provider=provider,
+                                               config_context_length=int(cl) if cl else None,
+                                               custom_providers=cfg.get("custom_providers"))
+print(json.dumps(out))
 """
 
-_server_context: dict[str, int | None] = {}
+
+def profile_model(name: str, mode: str) -> dict:
+    home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
+    r = compose("exec", "-T", "-u", "hermes", "-e", f"HERMES_HOME={home}", "-w", "/opt/hermes", "gateway",
+                "/opt/hermes/.venv/bin/python", "-c", PROFILE_MODEL, mode, check=False)
+    for line in reversed(text(r).strip().splitlines()):
+        if line.startswith("{"):
+            return json.loads(line)
+    lines = text(r).strip().splitlines()
+    return {"error": lines[-1] if lines else f"exit code {r.returncode}"}
 
 
-def server_context_length(env: dict[str, str]) -> int | None:
-    base, model = env.get("MODEL_BASE_URL", ""), env.get("MODEL_NAME", "")
-    if not (base and model):
-        return None
-    if model not in _server_context:
-        r = compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
-                    SERVER_CONTEXT, base, model, check=False, stdin=env.get("MODEL_API_KEY", "").encode())
-        out = text(r).strip().splitlines()[-1:] if r.returncode == 0 else []
-        _server_context[model] = int(out[0]) if out and out[0].isdigit() else None
-    return _server_context[model]
+def context_length_wanted(env: dict[str, str]) -> str:
+    """MODEL_CONTEXT_LENGTH, checked before apply changes anything: "", "auto" or a number."""
+    wanted = env.get("MODEL_CONTEXT_LENGTH", "").strip().lower()
+    if wanted and wanted != "auto" and not (wanted.isdigit() and int(wanted) > 0):
+        die(f"MODEL_CONTEXT_LENGTH in .env must be a whole number of tokens or `auto`, not {wanted!r}")
+    return wanted
 
 
-def context_length_setting(env: dict[str, str]) -> tuple[str, str] | None:
-    """MODEL_CONTEXT_LENGTH as a per-model override for MODEL_NAME only, so a
-    profile switched to another model in the Webapp is not given this window."""
-    wanted, model = env.get("MODEL_CONTEXT_LENGTH", "").strip().lower(), env.get("MODEL_NAME", "")
+def configure_context_length(name: str, env: dict[str, str]) -> None:
+    """Pins the context window of the model this profile uses, as a per-model
+    override, so a bot switched to another model is not given this window."""
+    wanted = context_length_wanted(env)
     if not wanted:
-        return None
-    if not model:
-        die("MODEL_CONTEXT_LENGTH is set in .env but MODEL_NAME is not; it applies to MODEL_NAME only")
-    server = server_context_length(env)
+        return
+    label = "hub" if name == "default" else name
+    info = profile_model(name, "probe")
+    model, provider, server = info.get("model"), info.get("provider"), info.get("server")
+    if info.get("error"):
+        say(f"  {label}: warning: could not read this profile's model, so MODEL_CONTEXT_LENGTH was "
+            f"skipped ({info['error']})")
+        return
+    if not (model and provider):
+        say(f"  {label}: no model set up yet, so MODEL_CONTEXT_LENGTH was skipped")
+        return
     if wanted == "auto":
         if not server:
-            say(f"  warning: MODEL_CONTEXT_LENGTH=auto, but the server did not report a context window "
-                f"for {model}; leaving Hermes's own guess in place")
-            return None
+            why = f" ({info['server_error']})" if info.get("server_error") else ""
+            say(f"  {label}: warning: MODEL_CONTEXT_LENGTH=auto, but the server did not report a context "
+                f"window for {model}{why}; leaving Hermes's own guess. Put the number in .env instead.")
+            return
         tokens = server
-    elif wanted.isdigit() and int(wanted) > 0:
+    else:
         tokens = int(wanted)
         if server and tokens > server:
-            say(f"  warning: MODEL_CONTEXT_LENGTH={tokens} is more than the {server} the server reports "
-                f"for {model}; long chats may fail until Hermes learns the real limit")
-    else:
-        die(f"MODEL_CONTEXT_LENGTH must be a whole number of tokens or `auto`, not {wanted!r}")
-    provider = env.get("MODEL_PROVIDER") or ("custom" if env.get("MODEL_BASE_URL") else "")
-    if not provider:
-        die("MODEL_CONTEXT_LENGTH needs MODEL_BASE_URL (or MODEL_PROVIDER) in .env, to know whose model it is")
+            say(f"  {label}: warning: MODEL_CONTEXT_LENGTH={tokens} is more than the {server} the server "
+                f"reports for {model}; long chats may fail until Hermes learns the real limit")
     escaped = model.replace(".", "\\.")
-    return (f"model_overrides.{provider}.{escaped}.context_window", str(tokens))
+    hermes(name, "config", "set", f"model_overrides.{provider}.{escaped}.context_window", str(tokens))
+    resolved = profile_model(name, "check").get("resolved")
+    if resolved == tokens:
+        say(f"  {label}: context window for {model} set to {tokens:,} tokens")
+    else:
+        say(f"  {label}: warning: set {model}'s context window to {tokens:,}, but Hermes still resolves "
+            f"{resolved}; check `hermes config get model_overrides` for this profile")
 
 
 # Adds `ui_meta: {hermes-bots: {}}` to profile.yaml unless it is already there.
@@ -513,8 +551,7 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
         hermes(name, "config", "set", key, value)
     for key, value in model_settings(env):
         hermes(name, "config", "set", key, value)
-    if (context := context_length_setting(env)):
-        hermes(name, "config", "set", *context)
+    configure_context_length(name, env)
     if spec.get("description"):
         hermes("default", "profile", "describe", name, "--text", spec["description"])
 
@@ -702,6 +739,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
     family = load_family()
     ensure_bind_line()
     env = ensure_member_secrets(family)
+    context_length_wanted(env)  # a malformed value stops apply before it changes anything
 
     say("starting services (the first run downloads several GB of images)...")
     compose("up", "-d", "--build", "--remove-orphans", quiet=False)
@@ -723,9 +761,10 @@ def cmd_apply(args: argparse.Namespace) -> None:
     for member in family["member"]:
         configure_profile(member["name"], member, family, env, existing)
     # Profiles made in the Webapp (not in family.toml) get the family
-    # instructions too; nothing else about them is changed.
+    # instructions and the context window too; nothing else about them changes.
     for other in sorted(existing - {"default", *(m["name"] for m in family["member"])}):
         set_instructions(other, family)
+        configure_context_length(other, env)
     configure_hub_services(family, env)
     configure_door(family, env)
 

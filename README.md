@@ -88,9 +88,11 @@ MODEL_API_KEY=your-key
 ```
 
 If chats show a smaller context window than your server allows (Hermes guesses from a built-in table and
-can guess low, for example 131,072 for any "qwen" model), add `MODEL_CONTEXT_LENGTH` with the exact
-number your server accepts, or `auto` to read it from the server, and run `apply` again. It applies to
-`MODEL_NAME` only, so a bot switched to another model in the Webapp is not given that window.
+can guess low, for example 131,072 for any "qwen" model), set `MODEL_CONTEXT_LENGTH=auto` in `.env` and
+run `apply`. For each profile, including bots made in the Webapp, it asks that profile's model server
+for the model's real limit and pins it for that model only, whether the model was set in `.env` or
+inside Hermes. A number instead of `auto` is used as given (with a warning if the server reports less).
+After switching a profile to another model, run `apply` again so the new model is pinned too.
 
 **3. Create the family.**
 
