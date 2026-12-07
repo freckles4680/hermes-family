@@ -29,7 +29,10 @@ login_days = 30
 # the Webapp. `apply` keeps them in a marked block at the END of each
 # profile's SOUL.md (the start of its system prompt) and never changes the
 # rest of that file. Use triple quotes for several lines; "" removes them.
-instructions = "Always attempt to back up your answers with good web sources."
+instructions = """
+Always attempt to back up your answers with good web sources.
+You have your own Hermes desktop Screen: a desktop inside your sandbox where your web browser runs visibly. Family members can watch it and take over from the Hermes Webapp, so when a site needs a login, a CAPTCHA or a decision, say so and ask them to take over your Screen.
+"""
 # Chat surfaces where bots may message each other with the a2a_* tools.
 # "cli" covers the web dashboards. Add "telegram", "discord", ... once a
 # profile has that platform connected.
