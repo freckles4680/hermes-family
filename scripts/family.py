@@ -6,6 +6,7 @@
     ./family status     show services, profiles and addresses
     ./family logins     print every login and password
     ./family update     pull newer official images, then apply
+    ./family context    re-pin MODEL_CONTEXT_LENGTH for every profile (quick)
     ./family backup     save all Hermes state to backups/
     ./family restore F  replace all Hermes state from a backup
 
@@ -392,14 +393,23 @@ if sys.argv[1] == "probe" and model:
         rt = resolve_runtime_provider(target_model=model)
         base, key = rt.get("base_url") or base, rt.get("api_key") or ""
         headers = {"Authorization": "Bearer " + key} if key else {}
-        req = urllib.request.Request(base.rstrip("/") + "/models", headers=headers)
+        out["url"] = base.rstrip("/") + "/models"
+        req = urllib.request.Request(out["url"], headers=headers)
         with urllib.request.urlopen(req, timeout=20) as r:
-            for item in json.load(r).get("data", []):
-                if item.get("id") == model:
-                    n = item.get("max_model_len") or item.get("context_length") or item.get("context_window")
-                    out["server"] = int(n) if n else None
+            body = json.load(r)
+        items = body.get("data", []) if isinstance(body, dict) else []
+        out["listed"] = [str(i.get("id")) for i in items if isinstance(i, dict)][:8]
+        want = model.lower()
+        for item in items:
+            names = {str(item.get(k, "")).lower() for k in ("id", "root", "name")}
+            if want in names or any(n.rsplit("/", 1)[-1] == want for n in names if n):
+                out["fields"] = sorted(item)
+                n = (item.get("max_model_len") or item.get("context_length") or item.get("context_window")
+                     or item.get("max_context_length") or (item.get("meta") or {}).get("n_ctx_train"))
+                out["server"] = int(n) if n else None
+                break
     except Exception as e:
-        out["server_error"] = type(e).__name__
+        out["server_error"] = (type(e).__name__ + ": " + str(e))[:160]
 if sys.argv[1] == "check" and model:
     from agent.model_metadata import get_model_context_length
     cl = m.get("context_length")
@@ -447,9 +457,17 @@ def configure_context_length(name: str, env: dict[str, str]) -> None:
         return
     if wanted == "auto":
         if not server:
-            why = f" ({info['server_error']})" if info.get("server_error") else ""
-            say(f"  {label}: warning: MODEL_CONTEXT_LENGTH=auto, but the server did not report a context "
-                f"window for {model}{why}; leaving Hermes's own guess. Put the number in .env instead.")
+            url = info.get("url", "the model server")
+            if info.get("server_error"):
+                why = f"could not read {url} ({info['server_error']})"
+            elif info.get("fields"):
+                why = (f"{url} lists {model} but without its context window (it gives: "
+                       f"{', '.join(info['fields'])}); a proxy in front of vLLM often drops it")
+            else:
+                listed = ", ".join(info.get("listed") or []) or "nothing"
+                why = f"{url} does not list {model}; it lists: {listed}"
+            say(f"  {label}: warning: MODEL_CONTEXT_LENGTH=auto did not work: {why}. "
+                f"Leaving Hermes's own guess; put the number of tokens in .env instead of `auto`.")
             return
         tokens = server
     else:
@@ -752,11 +770,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
             f"  {text(pull).strip().splitlines()[-1] if text(pull).strip() else ''}")
 
     say("applying family.toml...")
-    existing = {p["name"] for p in json.loads(text(compose(
-        "exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
-        "import json,os; d='/opt/data/profiles'; "
-        "print(json.dumps([{'name': n} for n in (os.listdir(d) if os.path.isdir(d) else [])]))")).strip().splitlines()[-1])}
-    existing.add("default")
+    existing = list_profiles()
     configure_profile("default", family["hub"], family, env, existing)
     for member in family["member"]:
         configure_profile(member["name"], member, family, env, existing)
@@ -787,6 +801,24 @@ def cmd_apply(args: argparse.Namespace) -> None:
         say(f"  not created for: {', '.join(failed)}. Set up a model first (README, step 2), then re-run apply.")
     say("")
     cmd_status(args)
+
+
+def list_profiles() -> set[str]:
+    names = {p["name"] for p in json.loads(text(compose(
+        "exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
+        "import json,os; d='/opt/data/profiles'; "
+        "print(json.dumps([{'name': n} for n in (os.listdir(d) if os.path.isdir(d) else [])]))")).strip().splitlines()[-1])}
+    return names | {"default"}
+
+
+def cmd_context(_: argparse.Namespace) -> None:
+    """Re-pin MODEL_CONTEXT_LENGTH for every profile, without the rest of apply."""
+    env = read_env()
+    if not context_length_wanted(env):
+        die("MODEL_CONTEXT_LENGTH is not set in .env (a number of tokens, or `auto`)")
+    for name in ["default", *sorted(list_profiles() - {"default"})]:
+        configure_context_length(name, env)
+    say("New chats use the new window; open chats keep theirs.")
 
 
 def cmd_status(_: argparse.Namespace) -> None:
@@ -879,7 +911,7 @@ def main() -> None:
     init.add_argument("--no-prompt", action="store_true", help="keep family.toml as it is and only generate secrets")
     init.set_defaults(fn=cmd_init)
     for name, fn in (("apply", cmd_apply), ("status", cmd_status), ("logins", cmd_logins),
-                     ("update", cmd_update), ("backup", cmd_backup)):
+                     ("update", cmd_update), ("backup", cmd_backup), ("context", cmd_context)):
         sub.add_parser(name).set_defaults(fn=fn)
     restore = sub.add_parser("restore")
     restore.add_argument("file")

@@ -92,7 +92,10 @@ can guess low, for example 131,072 for any "qwen" model), set `MODEL_CONTEXT_LEN
 run `apply`. For each profile, including bots made in the Webapp, it asks that profile's model server
 for the model's real limit and pins it for that model only, whether the model was set in `.env` or
 inside Hermes. A number instead of `auto` is used as given (with a warning if the server reports less).
-After switching a profile to another model, run `apply` again so the new model is pinned too.
+After switching a profile to another model, run `./family context` (quick) or `apply` so the new model is
+pinned too. When `auto` cannot get the number, the warning says what the server answered: a model list
+without the window usually means a proxy sits in front of vLLM, and a list without your model's name means
+the server calls it something else.
 
 **3. Create the family.**
 
@@ -141,6 +144,7 @@ home-network or VPN address, never a public one.
 | Add a member | `./family init`, then `./family apply` |
 | Change a member or the sandbox limits | edit `family.toml`, then `./family apply` |
 | See what is running | `./family status` |
+| Re-pin the model context window (after switching models) | `./family context` |
 | Update Hermes | `./family update` |
 | Back up everything | `./family backup` |
 | Restore a backup | `./family restore backups/<file>` |
