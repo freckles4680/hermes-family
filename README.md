@@ -105,9 +105,10 @@ MODEL_API_KEY=your-key
   Anyone with a family login can see and drive every bot there, so only hand logins to people you trust
   with all of them.
 - **The per-member dashboard door** (`:8080`) is closed by default and only shows a "use the Webapp"
-  page. It is Hermes's older, more technical dashboard, scoped to one bot each, and it shows every member
-  pages such as Keys and Restart Gateway. To open it, set `member_dashboards = true` in `family.toml` and
-  run `apply`.
+  page. It is Hermes's older, more technical dashboard, scoped to one bot each. Everything members need
+  is in the Webapp: chats, Scheduled jobs, Capabilities (skills, plugins, connectors, tools), Messaging,
+  Inbox, Artifacts, and the settings behind the gear icon (models, API keys, profiles). To open the old
+  door anyway, set `member_dashboards = true` in `family.toml` and run `apply`.
 - **You (admin)** open `http://localhost:9120` for the Hermes Webapp: every bot, plus each bot's live screen,
   where you can watch its browser and take over for logins and CAPTCHAs.
 
@@ -220,6 +221,11 @@ fully compromised gateway should have a hard time reaching the machine underneat
 - **Each bot's tools run in its own container** with all Linux capabilities dropped except five harmless
   ones, `no-new-privileges`, and PID and memory limits. These are Hermes's defaults; the guard refuses a
   container that asks for more privilege.
+- **The sandbox cannot be switched off from inside Hermes.** A read-only Hermes "managed scope" file
+  (`hermes-managed` in `compose.yaml`, mounted at `/etc/hermes/config.yaml`) locks `terminal.backend:
+  docker` and `bot_desktop.placement: terminal` for every profile. A bot's settings page, a new profile
+  made in the Webapp, or `hermes config set` cannot move a bot's terminal, files, code, screen or browser
+  into the gateway, where it could read every profile's data. Changing it means editing `compose.yaml`.
 - **Sandboxes cannot reach your network.** A firewall in `sandbox-host` drops sandbox traffic to private
   address ranges (your LAN, router, NAS, the Docker host, cloud metadata) and sandboxes cannot talk to each
   other. They can reach the internet. Set `SANDBOX_ALLOW_LAN=1` in `.env` to lift this.
@@ -255,7 +261,8 @@ fully compromised gateway should have a hard time reaching the machine underneat
   requests that reach a sibling's data. Bots' own tools *are* separated (different containers). For hard
   separation between people, Hermes's answer is one instance per person, which is a different design.
 - **The family Webapp (port 9121) has no separation between people.** Any member login there reaches
-  every bot, including watching and taking over its browser. Inside the Webapp everyone appears as the
+  every bot, including watching and taking over its browser, and its settings, including revealing the
+  stored API keys. Inside the Webapp everyone appears as the
   same user; Hermes does not record which member did what. To switch it off, remove the `9121` line under
   `ports:` in `compose.yaml`.
 - **The doors have their own sign-in page.** A member signs in once per device and stays signed in for 30

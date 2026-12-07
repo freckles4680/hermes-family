@@ -321,16 +321,14 @@ def ensure_member_secrets(family: dict) -> dict[str, str]:
 
 
 def profile_settings(defaults: dict) -> list[tuple[str, str]]:
+    # terminal.backend (docker) and bot_desktop.placement (terminal) are not
+    # set here: compose.yaml locks them for every profile through Hermes's
+    # managed scope, so a bot's terminal, files, code, screen and browser
+    # always run in its own sandbox container, never in the gateway.
     return [
-        # Terminal, files and code execution run in this profile's own
-        # container on the sandbox daemon, never in the gateway.
-        ("terminal.backend", "docker"),
         ("terminal.docker_image", SANDBOX_IMAGE),
         ("terminal.container_memory", str(defaults.get("sandbox_memory_mb", 4096))),
         ("terminal.container_cpu", str(defaults.get("sandbox_cpus", 2))),
-        # The screen and browser live inside that sandbox too; "terminal"
-        # (rather than "auto") refuses to fall back to the gateway.
-        ("bot_desktop.placement", "terminal"),
         ("bot_desktop.geometry", str(defaults.get("screen_geometry", "1440x900"))),
         ("browser.headed", "true" if defaults.get("headed_browser", True) else "false"),
         # How long a bot waits for an answer to a question it asks; 0 = forever.

@@ -113,6 +113,12 @@ services:
       - source: family-dashboards
         target: /etc/services.d/family-dashboards/run
         mode: 0755
+      # Hermes's "managed scope": settings no profile, settings page or
+      # new-profile form can change. Keeps every bot's tools, screen and
+      # browser in its own sandbox, never in this container.
+      - source: hermes-managed
+        target: /etc/hermes/config.yaml
+        mode: 0444
     healthcheck:
       test: ["CMD-SHELL", "test -S /opt/data/gateway.sock"]
       interval: 5s
@@ -179,6 +185,13 @@ services:
       - door-state:/data
 
 configs:
+  hermes-managed:
+    content: |
+      # Locked for every profile (Hermes managed scope). See README, security model.
+      terminal:
+        backend: docker
+      bot_desktop:
+        placement: terminal
   family-dashboards:
     content: |
       #!/command/with-contenv sh
