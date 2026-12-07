@@ -514,17 +514,36 @@ def password_hash(password: str, pepper: str, rounds: int = 300_000) -> str:
     return f"pbkdf2-sha256${rounds}${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
 
 
+# The per-member door when `member_dashboards = false`: it stays on its port
+# but only says where to go instead, so nothing reaches Hermes through it.
+CADDY_DOOR_CLOSED = """:8080 {
+	header Content-Type "text/html; charset=utf-8"
+	respond `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Closed</title><body style="font:16px system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5"><h1 style="font-size:1.3rem">This address is closed</h1><p>Use the family Webapp instead, at the address you were given for it. Your name and password are the same.</p></body>` 410
+}
+"""
+
+
+def member_dashboards_open(family: dict) -> bool:
+    return bool(family["defaults"].get("member_dashboards", False))
+
+
 def configure_door(family: dict, env: dict[str, str]) -> dict[str, int]:
     say("  door: member logins")
-    current = text(compose("exec", "-T", "gateway", "sh", "-c", "cat /etc/family/members 2>/dev/null || true"))
+    current = text(compose("exec", "-T", "gateway", "sh", "-c",
+                           "cat /etc/family/ports 2>/dev/null || cat /etc/family/members 2>/dev/null || true"))
     ports = {n: int(p) for n, p in (line.split() for line in current.splitlines() if line.strip())}
     for member in family["member"]:
         if member["name"] not in ports:  # keep existing ports stable; give new members the next free one
             ports[member["name"]] = max([FIRST_DASHBOARD_PORT - 1, *ports.values()]) + 1
     active = {m["name"]: ports[m["name"]] for m in family["member"]}
 
-    caddyfile = CADDY_HEAD + "".join(f"\t\t\t\t{n} 127.0.0.1:{p}\n" for n, p in active.items())
-    caddyfile += "\t\t\t\tdefault 127.0.0.1:1\n" + CADDY_TAIL
+    door_open = member_dashboards_open(family)
+    if door_open:
+        caddyfile = CADDY_HEAD + "".join(f"\t\t\t\t{n} 127.0.0.1:{p}\n" for n, p in active.items())
+        caddyfile += "\t\t\t\tdefault 127.0.0.1:1\n" + CADDY_TAIL
+    else:
+        say("  door: per-member dashboards closed (member_dashboards = false); members use the Webapp")
+        caddyfile = CADDY_HEAD[:CADDY_HEAD.index(":8080 {")] + CADDY_DOOR_CLOSED
     caddyfile += CADDY_WEBAPP % {"token": env["WEBAPP_DOOR_TOKEN"]}
     users = {"secret": env["DOOR_SESSION_SECRET"], "days": int(family["defaults"].get("login_days", 30)),
              "dummy": password_hash(secrets.token_urlsafe(16), env["DOOR_SESSION_SECRET"]),
@@ -532,7 +551,9 @@ def configure_door(family: dict, env: dict[str, str]) -> dict[str, int]:
     write_in_gateway("/etc/family/users.json", json.dumps(users), as_root=True)
     write_in_gateway("/etc/family/Caddyfile", caddyfile, as_root=True)
     # All known ports stay recorded so a member who is removed and re-added keeps theirs.
-    write_in_gateway("/etc/family/members", "".join(f"{n} {p}\n" for n, p in ports.items() if n in active), as_root=True)
+    # An empty members list means no per-member dashboards are started at all.
+    running = {n: p for n, p in ports.items() if n in active} if door_open else {}
+    write_in_gateway("/etc/family/members", "".join(f"{n} {p}\n" for n, p in running.items()), as_root=True)
     write_in_gateway("/etc/family/ports", "".join(f"{n} {p}\n" for n, p in ports.items()), as_root=True)
     return active
 
@@ -603,8 +624,11 @@ def cmd_status(_: argparse.Namespace) -> None:
     say(hermes("default", "profile", "list", check=False).strip())
     say("")
     door_url, webapp_url, admin_url = addresses(env)
-    say(f"Family door : {door_url}   (each member's own bot; one login per member: `{CMD} logins`)")
-    say(f"Family Webapp: {webapp_url}   (same member logins; everyone's bots and screens)")
+    say(f"Family Webapp: {webapp_url}   (member logins: `{CMD} logins`; opens on each member's own bot)")
+    if member_dashboards_open(load_family(require_members=False)):
+        say(f"Family door : {door_url}   (each member's own dashboard)")
+    else:
+        say("Family door : closed (member_dashboards = false in family.toml)")
     say(f"Admin Webapp: {admin_url}   (all bots, screens and takeover)")
 
 
@@ -617,11 +641,11 @@ def cmd_logins(_: argparse.Namespace) -> None:
         f"{env.get('ADMIN_USERNAME', ''):<10} {env.get('ADMIN_PASSWORD', '')}")
     for member in family["member"]:
         name = member["name"]
-        say(f"{name:<12} {door_url:<28} "
+        say(f"{name:<12} {webapp_url:<28} "
             f"{name:<10} {env.get(env_key('LOGIN_PASSWORD', name), '(run apply)')}")
-    say("")
-    say(f"Members use the same name and password at {webapp_url} for the shared Webapp: "
-        "everyone's bots and screens.")
+    if member_dashboards_open(family):
+        say("")
+        say(f"The same logins also open each member's own dashboard at {door_url}.")
 
 
 def cmd_update(args: argparse.Namespace) -> None:

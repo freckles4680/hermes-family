@@ -99,12 +99,15 @@ MODEL_API_KEY=your-key
 ./family logins
 ```
 
-- **Family members** open `http://<this machine>:8080` and sign in with their own name and password. They
-  land in their own bot's dashboard and cannot open anyone else's.
-- **Family members, the Webapp:** the same name and password at `http://<this machine>:9121` open the
-  Hermes Webapp, the full point-and-click workspace, starting on that person's own bot. From its profile
-  menu they can also switch to the hub or anyone else's bot, with chats and live screens. Anyone with a
-  family login can see and drive every bot there, so only hand logins to people you trust with all of them.
+- **Family members** open the family Webapp at `http://<this machine>:9121` and sign in with their own
+  name and password. It is the full point-and-click Hermes workspace, starting on that person's own bot.
+  From its profile menu they can also switch to the hub or anyone else's bot, with chats and live screens.
+  Anyone with a family login can see and drive every bot there, so only hand logins to people you trust
+  with all of them.
+- **The per-member dashboard door** (`:8080`) is closed by default and only shows a "use the Webapp"
+  page. It is Hermes's older, more technical dashboard, scoped to one bot each, and it shows every member
+  pages such as Keys and Restart Gateway. To open it, set `member_dashboards = true` in `family.toml` and
+  run `apply`.
 - **You (admin)** open `http://localhost:9120` for the Hermes Webapp: every bot, plus each bot's live screen,
   where you can watch its browser and take over for logins and CAPTCHAs.
 
@@ -156,7 +159,7 @@ For the hub (Hermes's default profile) and for every member:
   - *A2A* (`a2a_call` and friends): works from any chat surface listed under `messaging_platforms`. Every
     bot is reachable at one loopback listener inside the gateway, and each bot authenticates with its own
     token, so the receiver knows who is asking. Incoming messages are framed as untrusted.
-- **Logins.** A per-member dashboard and a password at the family door.
+- **Logins.** A password per member for the family Webapp (and the per-member dashboard door, if opened).
 
 ## Updating
 

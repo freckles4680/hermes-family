@@ -19,6 +19,10 @@ screen_geometry = "1440x900"
 clarify_timeout_seconds = 0
 # false: chats show only the answer, not the model's reasoning ("thinking").
 show_reasoning = false
+# false: members only use the family Webapp. true also opens the older
+# per-member dashboard door (port 8080), which shows each member pages such
+# as Keys and Restart Gateway.
+member_dashboards = false
 # How many days a member stays signed in on a device.
 login_days = 30
 # Chat surfaces where bots may message each other with the a2a_* tools.
