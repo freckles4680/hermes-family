@@ -484,6 +484,14 @@ CADDY_WEBAPP = """:9121 {
 	handle {
 		route {
 			import signed_in
+			# Open the Webapp on the signed-in member's own bot. They can still
+			# switch to the hub or another bot from the profile menu.
+			@landing {
+				path /
+				not query profile=*
+				header Accept *text/html*
+			}
+			redir @landing /?profile={http.request.header.X-Family-User} 302
 			@socket path /api/ws
 			uri @socket query token %(token)s
 			reverse_proxy 127.0.0.1:9120 {

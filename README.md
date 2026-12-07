@@ -101,9 +101,10 @@ MODEL_API_KEY=your-key
 
 - **Family members** open `http://<this machine>:8080` and sign in with their own name and password. They
   land in their own bot's dashboard and cannot open anyone else's.
-- **Family members, shared view:** the same name and password at `http://<this machine>:9121` open the
-  Hermes Webapp: *everyone's* bots, chats and live screens. Anyone with a family login can see and drive
-  every bot there, so only hand logins to people you trust with all of them.
+- **Family members, the Webapp:** the same name and password at `http://<this machine>:9121` open the
+  Hermes Webapp, the full point-and-click workspace, starting on that person's own bot. From its profile
+  menu they can also switch to the hub or anyone else's bot, with chats and live screens. Anyone with a
+  family login can see and drive every bot there, so only hand logins to people you trust with all of them.
 - **You (admin)** open `http://localhost:9120` for the Hermes Webapp: every bot, plus each bot's live screen,
   where you can watch its browser and take over for logins and CAPTCHAs.
 
