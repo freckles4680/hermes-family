@@ -87,6 +87,11 @@ MODEL_NAME=my-model
 MODEL_API_KEY=your-key
 ```
 
+If chats show a smaller context window than your server allows (Hermes guesses from a built-in table and
+can guess low, for example 131,072 for any "qwen" model), add `MODEL_CONTEXT_LENGTH` with the exact
+number your server accepts, or `auto` to read it from the server, and run `apply` again. It applies to
+`MODEL_NAME` only, so a bot switched to another model in the Webapp is not given that window.
+
 **3. Create the family.**
 
 ```bash

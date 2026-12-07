@@ -139,6 +139,15 @@ MODEL_NAME=
 MODEL_API_KEY=
 """
 
+CONTEXT_NOTE = """
+# Optional: the context window of MODEL_NAME, in tokens, for every profile.
+# Hermes guesses it from a built-in table when the server does not say, and
+# can guess low (any "qwen..." model counts as 131072). Use the exact number
+# your server accepts (vLLM: its --max-model-len), or `auto` to read it from
+# the server's model list during `apply`. Applies to MODEL_NAME only.
+MODEL_CONTEXT_LENGTH=
+"""
+
 
 def ensure_bind_line() -> None:
     if ENV_FILE.exists() and "BIND_IP" not in read_env():
@@ -147,6 +156,9 @@ def ensure_bind_line() -> None:
     if ENV_FILE.exists() and "MODEL_BASE_URL" not in read_env():
         with ENV_FILE.open("a", encoding="utf-8", newline="\n") as f:
             f.write(MODEL_NOTE)
+    if ENV_FILE.exists() and "MODEL_CONTEXT_LENGTH" not in read_env():
+        with ENV_FILE.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(CONTEXT_NOTE)
 
 
 def addresses(env: dict[str, str]) -> tuple[str, str, str]:
@@ -357,6 +369,66 @@ def model_settings(env: dict[str, str]) -> list[tuple[str, str]]:
     return out
 
 
+# Asks the model server (from inside the gateway, which can reach it) for
+# MODEL_NAME's context window: vLLM lists it as `max_model_len` in /models.
+# The API key arrives on stdin so it never shows in a process list.
+SERVER_CONTEXT = r"""
+import json, sys, urllib.request
+base, model = sys.argv[1].rstrip("/"), sys.argv[2]
+key = sys.stdin.read().strip()
+req = urllib.request.Request(base + "/models", headers={"Authorization": "Bearer " + key} if key else {})
+with urllib.request.urlopen(req, timeout=20) as r:
+    data = json.load(r).get("data", [])
+for m in data:
+    if m.get("id") == model:
+        print(m.get("max_model_len") or m.get("context_length") or m.get("context_window") or "")
+        break
+"""
+
+_server_context: dict[str, int | None] = {}
+
+
+def server_context_length(env: dict[str, str]) -> int | None:
+    base, model = env.get("MODEL_BASE_URL", ""), env.get("MODEL_NAME", "")
+    if not (base and model):
+        return None
+    if model not in _server_context:
+        r = compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
+                    SERVER_CONTEXT, base, model, check=False, stdin=env.get("MODEL_API_KEY", "").encode())
+        out = text(r).strip().splitlines()[-1:] if r.returncode == 0 else []
+        _server_context[model] = int(out[0]) if out and out[0].isdigit() else None
+    return _server_context[model]
+
+
+def context_length_setting(env: dict[str, str]) -> tuple[str, str] | None:
+    """MODEL_CONTEXT_LENGTH as a per-model override for MODEL_NAME only, so a
+    profile switched to another model in the Webapp is not given this window."""
+    wanted, model = env.get("MODEL_CONTEXT_LENGTH", "").strip().lower(), env.get("MODEL_NAME", "")
+    if not wanted:
+        return None
+    if not model:
+        die("MODEL_CONTEXT_LENGTH is set in .env but MODEL_NAME is not; it applies to MODEL_NAME only")
+    server = server_context_length(env)
+    if wanted == "auto":
+        if not server:
+            say(f"  warning: MODEL_CONTEXT_LENGTH=auto, but the server did not report a context window "
+                f"for {model}; leaving Hermes's own guess in place")
+            return None
+        tokens = server
+    elif wanted.isdigit() and int(wanted) > 0:
+        tokens = int(wanted)
+        if server and tokens > server:
+            say(f"  warning: MODEL_CONTEXT_LENGTH={tokens} is more than the {server} the server reports "
+                f"for {model}; long chats may fail until Hermes learns the real limit")
+    else:
+        die(f"MODEL_CONTEXT_LENGTH must be a whole number of tokens or `auto`, not {wanted!r}")
+    provider = env.get("MODEL_PROVIDER") or ("custom" if env.get("MODEL_BASE_URL") else "")
+    if not provider:
+        die("MODEL_CONTEXT_LENGTH needs MODEL_BASE_URL (or MODEL_PROVIDER) in .env, to know whose model it is")
+    escaped = model.replace(".", "\\.")
+    return (f"model_overrides.{provider}.{escaped}.context_window", str(tokens))
+
+
 # Adds `ui_meta: {hermes-bots: {}}` to profile.yaml unless it is already there.
 MARK_BOT_MODE = r"""
 import pathlib, re, sys
@@ -441,6 +513,8 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
         hermes(name, "config", "set", key, value)
     for key, value in model_settings(env):
         hermes(name, "config", "set", key, value)
+    if (context := context_length_setting(env)):
+        hermes(name, "config", "set", *context)
     if spec.get("description"):
         hermes("default", "profile", "describe", name, "--text", spec["description"])
 
