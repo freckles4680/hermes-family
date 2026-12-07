@@ -160,6 +160,12 @@ For the hub (Hermes's default profile) and for every member:
   - *A2A* (`a2a_call` and friends): works from any chat surface listed under `messaging_platforms`. Every
     bot is reachable at one loopback listener inside the gateway, and each bot authenticates with its own
     token, so the receiver knows who is asking. Incoming messages are framed as untrusted.
+- **Family instructions.** The `instructions` text in `family.toml` goes into every profile's `SOUL.md`
+  (the first part of its system prompt), including bots made in the Webapp. It sits in a marked block at
+  the end of the file; the rest of `SOUL.md` is never changed, the block is updated in place, and the
+  first change keeps a copy of the original as `SOUL.md.before-family-instructions`. New chats pick it
+  up; chats already open keep the prompt they started with. (The optional per-member `soul` setting is
+  different: it replaces that member's whole `SOUL.md` on every `apply`.)
 - **Logins.** A password per member for the family Webapp (and the per-member dashboard door, if opened).
 
 ## Updating

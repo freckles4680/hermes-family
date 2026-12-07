@@ -373,6 +373,62 @@ if "hermes-bots" not in text:
 """
 
 
+# Keeps the family-wide instructions in a marked block at the END of a
+# profile's SOUL.md (the start of every bot's system prompt). Only that block
+# is ever written: the rest of the file stays byte-for-byte as it is. The block
+# is updated in place when present and appended when missing; empty text
+# removes it. Before the first change, the original file is copied to
+# SOUL.md.before-family-instructions. A profile without a SOUL.md is left
+# alone (creating one would replace Hermes's default identity), and damaged
+# markers stop the script instead of guessing. The text arrives on stdin.
+SET_INSTRUCTIONS = r"""
+import pathlib, sys
+path = pathlib.Path(sys.argv[1]) / "SOUL.md"
+if not path.exists():
+    sys.exit("no SOUL.md")
+start = "<!-- family instructions: written by `family apply` from family.toml; edit them there -->"
+end = "<!-- end of family instructions -->"
+wanted = sys.stdin.read().strip()
+old = path.read_text()
+if old.count(start) > 1 or old.count(start) != old.count(end):
+    sys.exit("SOUL.md has damaged family-instruction markers; fix them by hand")
+block = (start + "\n# Family instructions\n\n" + wanted + "\n" + end) if wanted else ""
+i = old.find(start)
+if i >= 0:
+    j = old.find(end, i)
+    if j < 0:
+        sys.exit("SOUL.md has damaged family-instruction markers; fix them by hand")
+    j += len(end)
+    if block:
+        new = old[:i] + block + old[j:]
+    else:
+        if old[j:j + 1] == "\n":
+            j += 1
+        if old[i - 2:i] == "\n\n":
+            i -= 1  # the blank line written before the block
+        new = old[:i] + old[j:]
+elif block:
+    sep = "" if not old else ("\n" if old.endswith("\n") else "\n\n")
+    new = old + sep + block + "\n"
+else:
+    new = old
+if new != old:
+    backup = path.with_name("SOUL.md.before-family-instructions")
+    if not backup.exists():
+        backup.write_text(old)
+    path.write_text(new)
+"""
+
+
+def set_instructions(name: str, family: dict) -> None:
+    home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
+    result = compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
+                     SET_INSTRUCTIONS, home, check=False,
+                     stdin=str(family["defaults"].get("instructions", "")).encode())
+    if result.returncode != 0:
+        say(f"  {name}: family instructions not added ({text(result).strip().splitlines()[-1] if text(result).strip() else 'error'})")
+
+
 def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], existing: set[str]) -> None:
     label = "hub (default profile)" if name == "default" else name
     if name not in existing:
@@ -391,6 +447,7 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
     home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
     if spec.get("soul"):
         write_in_gateway(f"{home}/SOUL.md", spec["soul"].strip() + "\n")
+    set_instructions(name, family)
     # Bot Mode marker: gives the profile's "Bot Chat" the message_agent tool
     # and a roster of the other bots. Hermes has no CLI for this yet.
     compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
@@ -591,6 +648,10 @@ def cmd_apply(args: argparse.Namespace) -> None:
     configure_profile("default", family["hub"], family, env, existing)
     for member in family["member"]:
         configure_profile(member["name"], member, family, env, existing)
+    # Profiles made in the Webapp (not in family.toml) get the family
+    # instructions too; nothing else about them is changed.
+    for other in sorted(existing - {"default", *(m["name"] for m in family["member"])}):
+        set_instructions(other, family)
     configure_hub_services(family, env)
     configure_door(family, env)
 

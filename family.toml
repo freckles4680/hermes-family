@@ -25,6 +25,11 @@ show_reasoning = false
 member_dashboards = false
 # How many days a member stays signed in on a device.
 login_days = 30
+# Instructions every bot follows: the hub, each member and any bot made in
+# the Webapp. `apply` keeps them in a marked block at the END of each
+# profile's SOUL.md (the start of its system prompt) and never changes the
+# rest of that file. Use triple quotes for several lines; "" removes them.
+instructions = "Always attempt to back up your answers with good web sources."
 # Chat surfaces where bots may message each other with the a2a_* tools.
 # "cli" covers the web dashboards. Add "telegram", "discord", ... once a
 # profile has that platform connected.
