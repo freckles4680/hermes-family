@@ -209,6 +209,8 @@ accounts in its own volume. One daemon serves any number of accounts, one per bo
   (`--receive-mode on-connection`), so messages wait on Signal's servers while `apply` restarts it.
 - **Pictures and files a bot sends** are read by signal-cli from the data volume, which it mounts
   read-only.
+- **Any x86-64 CPU.** The image uses signal-cli's Java build. Its native build needs a CPU with AVX2
+  (x86-64-v3) and fails on many home servers with "CPU ISA level is lower than required".
 - **Keep signal-cli current.** Signal stops accepting old versions after a few months. The version is
   pinned, with its checksum, in `images/signal/Dockerfile`; `git pull` and `./family update` bring newer
   pins. To move ahead on your own, set `SIGNAL_CLI_VERSION` and `SIGNAL_CLI_SHA256` in `.env`.
@@ -346,10 +348,11 @@ scripted tool calls:
   another profile refused, WebSocket upgrade working.
 - The guard refusing 14 escape-style requests while Hermes's own calls passed; the firewall blocking
   private ranges from inside a sandbox.
-- The `signal` service: signal-cli 0.14.11 running read-only with no capabilities, reachable from the
-  gateway and not from the sandbox side; Hermes's Signal adapter connecting to it after `apply` replaced
-  an old sandbox address; `signal import` stopping the signal-cli in the owning sandbox only, and leaving
-  everything as it was when the copied store did not load; `backup` and `restore` carrying its volume.
+- The `signal` service: signal-cli 0.14.11 (Java build) running read-only with no capabilities,
+  reachable from the gateway and not from the sandbox side; Hermes's Signal adapter connecting to it
+  after `apply` replaced an old sandbox address; `signal import` stopping the signal-cli in the owning
+  sandbox only, leaving everything as it was when the copied store did not load or the service did not
+  start; `backup` and `restore` carrying its volume.
 
 Not tested: a real model provider; the dashboard and Webapp UIs in an actual browser (only their HTTP and
 WebSocket endpoints); watching a screen through the admin Webapp; `update` (`backup` and `restore` were run); messaging
@@ -363,7 +366,7 @@ reach); Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet
 |---|---|
 | `family.toml` | Your family, written by `init`; edit by hand for finer control |
 | `compose.yaml` | The six services, plus the optional `signal` |
-| `images/signal/` | signal-cli (native build, pinned and checksummed) for the `signal` service |
+| `images/signal/` | signal-cli (Java build on Java 25, pinned and checksummed) for the `signal` service |
 | `images/door-auth/` | The doors' sign-in page and session check (`auth.py`, no dependencies) |
 | `family`, `family.ps1` | The launchers: find Python 3.11+ or fall back to a container |
 | `scripts/family.py` | init / apply / status / logins / context / signal / update / backup / restore |

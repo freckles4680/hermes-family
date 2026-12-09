@@ -958,7 +958,9 @@ def start_signal_service() -> None:
         if "result" in signal_rpc("listAccounts", timeout=10):
             return
         time.sleep(3)
-    die("the signal service did not start; see `docker compose logs signal`")
+    last = text(compose("logs", "--tail", "1", "--no-log-prefix", "signal", check=False)).strip()
+    die(f"the signal service did not start. Its last words: {last or '(none)'}\n"
+        "Nothing in the bots' sandboxes was touched. See `docker compose logs signal` for more.")
 
 
 def use_signal_account(profile: str, number: str) -> None:
@@ -1073,12 +1075,13 @@ def cmd_signal_import(args: argparse.Namespace) -> None:
                     compose(*docker, "exec", cid, "sh", "-c", STOP_SANDBOX_SIGNAL, check=False)):
                 say(f"  stopped the signal-cli running in that sandbox ({cid[:12]})")
 
-    stop_old_daemon()
-
+    # The service must run before anything in the sandbox is touched.
     start_signal_service()  # builds the image and turns it on in .env
     if signal_rpc("listAccounts", timeout=10).get("result"):
         die("the signal service already holds accounts, and import only fills an empty one (see "
             f"`{CMD} signal status`). Add more accounts with `{CMD} signal link <profile>`.")
+    stop_old_daemon()
+
     def fill_store(command: str, *argv: str) -> None:
         compose("stop", "signal")
         compose("run", "--rm", "--no-deps", "-T", "-u", "0", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
