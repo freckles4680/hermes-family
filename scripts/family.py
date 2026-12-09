@@ -780,6 +780,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
         set_instructions(other, family)
         configure_context_length(other, env)
     configure_hub_services(family, env)
+    configure_signal(env)
     configure_door(family, env)
 
     say("restarting the gateway and door to pick everything up...")
@@ -819,6 +820,294 @@ def cmd_context(_: argparse.Namespace) -> None:
     for name in ["default", *sorted(list_profiles() - {"default"})]:
         configure_context_length(name, env)
     say("New chats use the new window; open chats keep theirs.")
+
+
+# --- Signal -------------------------------------------------------------------
+#
+# The `signal` service (compose.yaml) runs one signal-cli daemon for every
+# linked account, on the gateway's loopback. A profile uses Signal when its
+# .env has SIGNAL_ACCOUNT; SIGNAL_HTTP_URL must then point at that daemon.
+
+SIGNAL_URL = "http://127.0.0.1:8085"
+SIGNAL_STORE = "/var/lib/signal-cli"
+OLD_STORE_SUFFIX = ".moved-to-signal-service"
+
+# Every profile's Signal settings (a phone number and a URL; nothing secret).
+SIGNAL_PROFILES = r"""
+import json, os
+homes = {"default": "/opt/data"}
+d = "/opt/data/profiles"
+if os.path.isdir(d):
+    homes.update({n: os.path.join(d, n) for n in sorted(os.listdir(d))})
+out = {}
+for name, home in homes.items():
+    vals = {}
+    try:
+        for line in open(os.path.join(home, ".env"), encoding="utf-8"):
+            k, sep, v = line.strip().removeprefix("export ").partition("=")
+            if sep and k.strip() in ("SIGNAL_ACCOUNT", "SIGNAL_HTTP_URL", "SIGNAL_ALLOWED_USERS",
+                                     "SIGNAL_ALLOW_ALL_USERS"):
+                vals[k.strip()] = v.strip().strip("'\"")
+    except OSError:
+        pass
+    out[name] = vals
+print(json.dumps(out))
+"""
+
+# One JSON-RPC call to the daemon (it only listens inside the gateway's network).
+SIGNAL_RPC = r"""
+import json, sys, urllib.request
+body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[1], "params": json.loads(sys.argv[2])})
+req = urllib.request.Request("http://127.0.0.1:8085/api/v1/rpc", data=body.encode(),
+                             headers={"Content-Type": "application/json"})
+try:
+    with urllib.request.urlopen(req, timeout=float(sys.argv[3])) as r:
+        print(json.dumps(json.load(r)))
+except Exception as e:
+    print(json.dumps({"error": {"message": str(e)}}))
+"""
+
+# signal-cli stores a bot set up inside its sandbox (<home>/.local/share/signal-cli),
+# or the folders given as arguments.
+FIND_OLD_STORES = r"""
+import glob, json, os, sys
+HOMES = ("/opt/data/sandboxes/docker/*/home", "/opt/data/profiles/*/sandboxes/docker/*/home")
+stores = [p.rstrip("/") for p in sys.argv[1:]] or [
+    f[: -len("/data/accounts.json")] for h in HOMES
+    for f in sorted(glob.glob(h + "/.local/share/signal-cli/data/accounts.json"))]
+out = []
+for store in stores:
+    try:
+        accounts = json.load(open(store + "/data/accounts.json")).get("accounts", [])
+    except (OSError, ValueError):
+        continue
+    parts = os.path.relpath(store, "/opt/data").split(os.sep)
+    out.append({"store": store, "numbers": [a["number"] for a in accounts if a.get("number")],
+                "profile": parts[1] if parts[0] == "profiles" else "default",
+                "home": store.split("/.local/share/")[0]})
+print(json.dumps(out))
+"""
+
+# Stops a signal-cli the bots started inside their sandboxes (native or Java build).
+STOP_SANDBOX_SIGNAL = r"""
+for p in /proc/[0-9]*; do
+  comm=$(cat "$p/comm" 2>/dev/null) || continue
+  case "$comm" in signal-cli|java) ;; *) continue ;; esac
+  tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q signal-cli || continue
+  kill "${p#/proc/}" && echo "stopped ${p#/proc/}"
+done
+true
+"""
+
+QR = r"""
+import sys, qrcode
+q = qrcode.QRCode(border=2)
+q.add_data(sys.stdin.read().strip())
+q.print_ascii(invert=True)
+"""
+
+
+def masked(number: str) -> str:
+    return number[:2] + "*" * max(len(number) - 6, 0) + number[-4:] if len(number) > 6 else number
+
+
+def gateway_python(script: str, *args: str, user: str = "hermes", stdin: bytes | None = None,
+                   timeout: int | None = None) -> str:
+    return text(compose("exec", "-T", "-u", user, "gateway", "/opt/hermes/.venv/bin/python", "-c", script, *args,
+                        stdin=stdin, check=False, timeout=timeout))
+
+
+def last_json(output: str, default):
+    line = next((l for l in reversed(output.strip().splitlines()) if l[:1] in "{["), None)
+    return json.loads(line) if line else default
+
+
+def signal_enabled(env: dict[str, str]) -> bool:
+    return "signal" in [p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",")]
+
+
+def signal_rpc(method: str, params: dict | None = None, timeout: int = 30) -> dict:
+    out = gateway_python(SIGNAL_RPC, method, json.dumps(params or {}), str(timeout), timeout=timeout + 60)
+    return last_json(out, {"error": {"message": out.strip()[-300:] or "no answer"}})
+
+
+def signal_profiles() -> dict[str, dict[str, str]]:
+    return last_json(gateway_python(SIGNAL_PROFILES), {})
+
+
+def turn_on_signal() -> None:
+    """COMPOSE_PROFILES=signal in .env, so apply, update and backup include the service."""
+    env = read_env()
+    if signal_enabled(env):
+        return
+    if "COMPOSE_PROFILES" in env:
+        profiles = [p.strip() for p in env["COMPOSE_PROFILES"].split(",") if p.strip()]
+        set_env({"COMPOSE_PROFILES": ",".join([*profiles, "signal"])})
+    else:
+        append_env({"COMPOSE_PROFILES": "signal"},
+                   "Optional services to run. `signal` = the signal-cli daemon for Hermes's Signal channel.")
+    say("  turned on the signal service (COMPOSE_PROFILES=signal in .env)")
+
+
+def start_signal_service() -> None:
+    """Turn the service on and wait until it answers."""
+    turn_on_signal()
+    compose("up", "-d", "--build", "signal", quiet=False)
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if "result" in signal_rpc("listAccounts", timeout=10):
+            return
+        time.sleep(3)
+    die("the signal service did not start; see `docker compose logs signal`")
+
+
+def use_signal_account(profile: str, number: str) -> None:
+    """Point a profile at the daemon. Unless the profile already says who may message it, only
+    the account itself may (its Note to Self), so the bot never answers anyone else by surprise."""
+    current = signal_profiles().get(profile, {})
+    hermes(profile, "config", "set", "SIGNAL_ACCOUNT", number)
+    hermes(profile, "config", "set", "SIGNAL_HTTP_URL", SIGNAL_URL)
+    label = "hub" if profile == "default" else profile
+    if not current.get("SIGNAL_ALLOWED_USERS") and current.get("SIGNAL_ALLOW_ALL_USERS", "").lower() not in (
+            "1", "true", "yes", "on"):
+        hermes(profile, "config", "set", "SIGNAL_ALLOWED_USERS", number)
+        say(f"  {label}: answers Signal messages from {masked(number)} only (its Note to Self). To let others "
+            f"message it, add their numbers to SIGNAL_ALLOWED_USERS in the Webapp (Settings > Messaging), "
+            "comma-separated.")
+    say(f"  {label}: Signal account {masked(number)}, through the signal service")
+
+
+def configure_signal(env: dict[str, str]) -> None:
+    """apply: every profile with a Signal account talks to the signal service."""
+    if not signal_enabled(env):
+        return
+    for name, vals in signal_profiles().items():
+        if vals.get("SIGNAL_ACCOUNT") and vals.get("SIGNAL_HTTP_URL") != SIGNAL_URL:
+            hermes(name, "config", "set", "SIGNAL_HTTP_URL", SIGNAL_URL)
+            say(f"  {'hub' if name == 'default' else name}: Signal now goes through the signal service "
+                f"(was {vals.get('SIGNAL_HTTP_URL') or 'unset'})")
+
+
+def restart_gateway_for_signal() -> None:
+    say("restarting the gateway so it connects...")
+    compose("restart", "gateway")
+    wait_for_gateway()
+
+
+def cmd_signal_status(_: argparse.Namespace) -> None:
+    env = read_env()
+    if not signal_enabled(env):
+        say(f"The signal service is off. Turn it on by linking an account: `{CMD} signal link <profile>`,\n"
+            f"or by moving one a bot set up in its sandbox: `{CMD} signal import`.")
+    else:
+        compose("ps", "signal", "--format", "table {{.Service}}\t{{.Status}}", quiet=False)
+        answer = signal_rpc("listAccounts", timeout=10)
+        if "result" in answer:
+            numbers = [a.get("number", "?") for a in answer["result"]]
+            say(f"Accounts in the signal service: {', '.join(map(masked, numbers)) or 'none yet'}")
+        else:
+            say(f"The signal service did not answer: {answer['error'].get('message')}")
+    for name, vals in signal_profiles().items():
+        if vals.get("SIGNAL_ACCOUNT"):
+            url = vals.get("SIGNAL_HTTP_URL", "")
+            note = "" if url == SIGNAL_URL else f"  <- uses {url or 'no URL'}; `{CMD} apply` points it at the service"
+            say(f"  {'hub' if name == 'default' else name}: {masked(vals['SIGNAL_ACCOUNT'])}{note}")
+    for old in last_json(gateway_python(FIND_OLD_STORES, user="0"), []):
+        say(f"Not moved yet: a signal-cli store in {old['profile']}'s sandbox "
+            f"({', '.join(map(masked, old['numbers'])) or 'no account'}). Move it with `{CMD} signal import`.")
+
+
+def cmd_signal_link(args: argparse.Namespace) -> None:
+    profile = "default" if args.profile == "hub" else args.profile
+    if profile not in list_profiles():
+        die(f"no profile named {args.profile}")
+    start_signal_service()
+    answer = signal_rpc("startLink", timeout=60)
+    uri = (answer.get("result") or {}).get("deviceLinkUri")
+    if not uri:
+        die(f"signal-cli could not start linking: {answer.get('error', {}).get('message')}")
+    say("\nOn the phone that owns the Signal account: Signal > Settings > Linked devices > Link new device,"
+        "\nthen scan this code (it expires after a few minutes):\n")
+    compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c", QR,
+            stdin=uri.encode(), quiet=False)
+    say("waiting for the phone...")
+    answer = signal_rpc("finishLink", {"deviceLinkUri": uri, "deviceName": args.name}, timeout=600)
+    number = (answer.get("result") or {}).get("number")
+    if not number:
+        die(f"linking did not finish: {answer.get('error', {}).get('message')}")
+    say(f"linked {masked(number)} as \"{args.name}\"")
+    use_signal_account(profile, number)
+    restart_gateway_for_signal()
+    say(f"\nDone. Send the bot a message from Signal's Note to Self on that phone. `{CMD} signal status` shows "
+        "the setup.")
+
+
+def cmd_signal_import(args: argparse.Namespace) -> None:
+    stores = last_json(gateway_python(FIND_OLD_STORES, *([args.source] if args.source else []), user="0"), [])
+    if args.source and not stores:
+        die(f"no signal-cli store at {args.source} (it should hold data/accounts.json)")
+    if not stores:
+        die("found no signal-cli store in any bot's sandbox. To add an account, use "
+            f"`{CMD} signal link <profile>`.")
+    if len(stores) > 1:
+        listing = "\n".join(f"  --from {s['store']}   ({s['profile']}; "
+                            f"{', '.join(map(masked, s['numbers'])) or 'no account'})" for s in stores)
+        die(f"found more than one signal-cli store; pick one with --from:\n{listing}")
+    store = stores[0]
+    numbers = store["numbers"]
+    if not numbers:
+        die(f"the store at {store['store']} has no account in it")
+    profile = "default" if args.profile == "hub" else (args.profile or store["profile"])
+    if profile not in list_profiles():
+        die(f"no profile named {args.profile}")
+    say(f"moving the signal-cli store from {store['profile']}'s sandbox ({', '.join(map(masked, numbers))})")
+
+    # A second copy of one account would race the service for every message, so
+    # stop a signal-cli still running in the sandbox that owns this store.
+    def stop_old_daemon() -> None:
+        docker = ("exec", "-T", "-u", "hermes", "gateway", "docker")
+        for cid in text(compose(*docker, "ps", "-q", check=False)).split():
+            mounts = text(compose(*docker, "inspect", "-f", "{{range .Mounts}}{{.Source}} {{end}}", cid,
+                                  check=False)).split()
+            if store["home"] in mounts and "stopped" in text(
+                    compose(*docker, "exec", cid, "sh", "-c", STOP_SANDBOX_SIGNAL, check=False)):
+                say(f"  stopped the signal-cli running in that sandbox ({cid[:12]})")
+
+    stop_old_daemon()
+
+    start_signal_service()  # builds the image and turns it on in .env
+    if signal_rpc("listAccounts", timeout=10).get("result"):
+        die("the signal service already holds accounts, and import only fills an empty one (see "
+            f"`{CMD} signal status`). Add more accounts with `{CMD} signal link <profile>`.")
+    def fill_store(command: str, *argv: str) -> None:
+        compose("stop", "signal")
+        compose("run", "--rm", "--no-deps", "-T", "-u", "0", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
+                "--cap-add", "FOWNER", "--entrypoint", "sh", "signal", "-c",
+                f"find {SIGNAL_STORE} -mindepth 1 -delete {command}", *argv)
+        compose("start", "signal")
+
+    fill_store(f'&& cp -a "$0"/. {SIGNAL_STORE}/ && chown -R 10000:10000 {SIGNAL_STORE} && chmod 700 {SIGNAL_STORE}',
+               store["store"])
+    deadline = time.time() + 90
+    while not (signal_rpc("listAccounts", timeout=10).get("result")):
+        if time.time() > deadline:
+            fill_store("")  # back to an empty service; the bot's own store was not touched
+            die("signal-cli could not load the copied store (`docker compose logs signal` says why), so nothing "
+                f"was changed: the store is still in {store['profile']}'s sandbox. Its signal-cli was stopped; "
+                "start it again the way the bot did if you need it before this is sorted out.")
+        time.sleep(3)
+    # Leave the old copy where it was, renamed, so nothing in the sandbox can start it again.
+    moved = f"{store['store']}{OLD_STORE_SUFFIX}-{dt.datetime.now():%Y%m%d-%H%M%S}"
+    compose("exec", "-T", "-u", "0", "gateway", "mv", store["store"], moved)
+    say(f"  the sandbox's copy is kept, renamed, at {moved}")
+    stop_old_daemon()  # in case the bot restarted it meanwhile
+    number = args.account or numbers[0]
+    if len(numbers) > 1 and not args.account:
+        say(f"  the store holds several accounts; {profile} gets {masked(number)} (choose with --account)")
+    use_signal_account(profile, number)
+    restart_gateway_for_signal()
+    say("\nDone. If the bot made scripts or scheduled jobs that start or check its own signal-cli, delete them:\n"
+        "Signal now runs outside its sandbox and reaches the bot through Hermes itself.")
 
 
 def cmd_status(_: argparse.Namespace) -> None:
@@ -864,22 +1153,30 @@ def cmd_update(args: argparse.Namespace) -> None:
 def cmd_backup(_: argparse.Namespace) -> None:
     out_dir = ROOT / "backups"
     out_dir.mkdir(exist_ok=True)
-    target = out_dir / f"hermes-data-{dt.datetime.now():%Y%m%d-%H%M%S}.tar.gz"
+    stamp = f"{dt.datetime.now():%Y%m%d-%H%M%S}"
+    target = out_dir / f"hermes-data-{stamp}.tar.gz"
+    # The Signal accounts live in their own volume, saved next to it under the same timestamp.
+    archives = [(target, "gateway", "/opt/data")]
+    if signal_enabled(read_env()):
+        archives.append((out_dir / f"signal-data-{stamp}.tar.gz", "signal", SIGNAL_STORE))
     say("stopping Hermes briefly for a consistent copy...")
-    compose("stop", "door", "gateway")
+    compose("stop", "door", "gateway", *(["signal"] if len(archives) > 1 else []))
     try:
-        with target.open("wb") as f:
-            proc = subprocess.run(
-                ["docker", "compose", "run", "--rm", "--no-deps", "-T", "--entrypoint", "tar", "gateway",
-                 "-C", "/opt/data", "-czf", "-", "."],
-                cwd=ROOT, stdout=f, stderr=subprocess.PIPE)
-        if proc.returncode not in (0, 1):  # 1 = a file changed while reading; the archive is still complete
-            target.unlink(missing_ok=True)
-            die(f"backup failed: {proc.stderr.decode(errors='replace').strip()}")
+        for path, service, folder in archives:
+            with path.open("wb") as f:
+                proc = subprocess.run(
+                    ["docker", "compose", "run", "--rm", "--no-deps", "-T", "--entrypoint", "tar", service,
+                     "-C", folder, "-czf", "-", "."],
+                    cwd=ROOT, stdout=f, stderr=subprocess.PIPE)
+            if proc.returncode not in (0, 1):  # 1 = a file changed while reading; the archive is still complete
+                path.unlink(missing_ok=True)
+                die(f"backup failed: {proc.stderr.decode(errors='replace').strip()}")
     finally:
         compose("up", "-d", quiet=False)
-    say(f"saved {target} ({target.stat().st_size / 1e6:.1f} MB). It contains API keys and chats: store it safely.\n"
-        f"Also keep {ENV_FILE.name} and family.toml; together the three rebuild everything.")
+    for path, _, _ in archives:
+        say(f"saved {path} ({path.stat().st_size / 1e6:.1f} MB)")
+    say("It contains API keys, chats" + (" and the Signal accounts' keys" if len(archives) > 1 else "") +
+        f": store it safely.\nAlso keep {ENV_FILE.name} and family.toml; together they rebuild everything.")
 
 
 def cmd_restore(args: argparse.Namespace) -> None:
@@ -900,6 +1197,20 @@ def cmd_restore(args: argparse.Namespace) -> None:
             cwd=ROOT, stdin=f, stderr=subprocess.PIPE)
     if proc.returncode != 0:
         die(f"restore failed: {proc.stderr.decode(errors='replace').strip()}")
+    signal_archive = source.with_name(source.name.replace("hermes-data-", "signal-data-", 1))
+    if signal_archive != source and signal_archive.exists():
+        turn_on_signal()
+        compose("stop", "signal", check=False)
+        with signal_archive.open("rb") as f:
+            proc = subprocess.run(
+                ["docker", "compose", "run", "--rm", "--no-deps", "-T", "-u", "0", "--cap-add", "CHOWN",
+                 "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER", "--entrypoint", "sh", "signal", "-c",
+                 f"find {SIGNAL_STORE} -mindepth 1 -delete && tar -C {SIGNAL_STORE} -xzf - "
+                 f"&& chown -R 10000:10000 {SIGNAL_STORE}"],
+                cwd=ROOT, stdin=f, stderr=subprocess.PIPE)
+        if proc.returncode != 0:
+            die(f"restoring the Signal accounts failed: {proc.stderr.decode(errors='replace').strip()}")
+        say(f"Signal accounts restored from {signal_archive.name}")
     say("state restored; re-applying family.toml...")
     cmd_apply(args)
 
@@ -913,6 +1224,18 @@ def main() -> None:
     for name, fn in (("apply", cmd_apply), ("status", cmd_status), ("logins", cmd_logins),
                      ("update", cmd_update), ("backup", cmd_backup), ("context", cmd_context)):
         sub.add_parser(name).set_defaults(fn=fn)
+    signal = sub.add_parser("signal", help="Hermes's Signal channel (README, \"Signal\")")
+    sig = signal.add_subparsers(dest="signal_command", required=True)
+    sig.add_parser("status").set_defaults(fn=cmd_signal_status)
+    link = sig.add_parser("link", help="link a Signal account to a profile with a QR code")
+    link.add_argument("profile", help="the profile (bot) that answers on this account, e.g. hub")
+    link.add_argument("--name", default="Hermes", help="the device name the phone shows (default: Hermes)")
+    link.set_defaults(fn=cmd_signal_link)
+    imp = sig.add_parser("import", help="move a signal-cli store a bot set up in its sandbox")
+    imp.add_argument("profile", nargs="?", help="the profile that uses it (default: the sandbox's owner)")
+    imp.add_argument("--from", dest="source", help="the store's folder, when there is more than one")
+    imp.add_argument("--account", help="the number to use, when the store holds several")
+    imp.set_defaults(fn=cmd_signal_import)
     restore = sub.add_parser("restore")
     restore.add_argument("file")
     restore.add_argument("--yes", action="store_true", help="skip the confirmation prompt")

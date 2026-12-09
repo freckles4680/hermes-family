@@ -15,6 +15,8 @@
 #                  container here, never in the gateway.
 #   sandbox-guard  The only Docker socket the gateway is given: a filter that
 #                  lets it start locked-down sandboxes and nothing else.
+#   signal         Optional (`./family signal ...` turns it on): signal-cli for
+#                  Hermes's Signal channel, on the gateway's loopback only.
 #
 # Nothing here mounts a host directory or the host's Docker socket; all state
 # lives in the named volumes at the bottom. See README.md.
@@ -184,6 +186,44 @@ services:
       - family-config:/etc/family:ro
       - door-state:/data
 
+  # Only runs when .env has COMPOSE_PROFILES=signal (`./family signal link` or
+  # `./family signal import` add it). One daemon serves every linked account.
+  signal:
+    build:
+      context: images/signal
+      args:   # only when set in .env; otherwise the pins in the Dockerfile apply
+        - SIGNAL_CLI_VERSION
+        - SIGNAL_CLI_SHA256
+    image: hermes-family/signal
+    profiles: [signal]
+    restart: unless-stopped
+    depends_on:
+      net:
+        condition: service_started
+    # The gateway reaches it at http://127.0.0.1:8085. Nothing is published,
+    # and the sandboxes are on another network, so only this namespace can.
+    network_mode: service:net
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:size=384m,exec"]  # signal-cli unpacks and loads libsignal from here
+    volumes:
+      - signal-data:/var/lib/signal-cli     # the linked accounts' keys
+      # Read-only: signal-cli reads the pictures, voice notes and files a bot
+      # sends from the paths the gateway saved them to. It can't change anything.
+      - hermes-data:/opt/data:ro
+    healthcheck:
+      # signal-cli's own check endpoint, asked with bash (the image has no curl).
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8085 && printf 'GET /api/v1/check HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' >&3 && head -c 12 <&3 | grep -q ' 200'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: ${SIGNAL_MEMORY:-1g}
+
 configs:
   hermes-managed:
     content: |
@@ -219,3 +259,4 @@ volumes:
   sandbox-images:   # sandbox images and container layers
   family-config:    # generated: member logins (hashed) and dashboard ports
   door-state:       # Caddy's own state
+  signal-data:      # signal-cli's accounts (only with the signal service)

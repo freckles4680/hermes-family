@@ -149,6 +149,8 @@ home-network or VPN address, never a public one.
 | Back up everything | `./family backup` |
 | Restore a backup | `./family restore backups/<file>` |
 | Chat with a bot from a terminal | `docker compose exec gateway hermes -p wife chat` |
+| Connect a bot to Signal | `./family signal link wife` (or `import`, see [Signal](#signal)) |
+| See which bots use Signal | `./family signal status` |
 | Connect a bot to Telegram, Discord, ... | `docker compose exec gateway hermes -p wife gateway setup` |
 | Remove a member's login | delete their block, then `apply` (their profile and data are kept) |
 | Delete a member's data too | `docker compose exec gateway hermes profile delete wife` |
@@ -178,6 +180,40 @@ For the hub (Hermes's default profile) and for every member:
   up; chats already open keep the prompt they started with. (The optional per-member `soul` setting is
   different: it replaces that member's whole `SOUL.md` on every `apply`.)
 - **Logins.** A password per member for the family Webapp (and the per-member dashboard door, if opened).
+
+## Signal
+
+Hermes talks to Signal through [signal-cli](https://github.com/AsamK/signal-cli) running as a daemon.
+The optional `signal` service runs one for the whole family, on the gateway's loopback
+(`http://127.0.0.1:8085`). It publishes no port, the sandboxes are on another network, and it keeps its
+accounts in its own volume. One daemon serves any number of accounts, one per bot.
+
+- **Link an account to a bot:** `./family signal link wife`. It turns the service on (it adds
+  `COMPOSE_PROFILES=signal` to `.env`), shows a QR code, and waits. On the phone that owns the number,
+  open Signal > Settings > Linked devices > Link new device and scan it. The bot then answers on that
+  number.
+- **Move an account a bot set up in its own sandbox:** `./family signal import`. A bot that installed
+  signal-cli in its sandbox can't be reached by the gateway (sandboxes are walled off from it on purpose),
+  so Hermes never receives its messages. `import` stops that signal-cli, copies its store into the service
+  (no re-linking; the phone notices nothing), checks that the service loads it, and only then renames the
+  sandbox's copy to `signal-cli.moved-to-signal-service-<date>` so nothing in the sandbox can start a
+  second copy. If the service can't load it, nothing is changed. The store's owner is the bot that gets
+  the account; name another one with `./family signal import <profile>`. Afterwards, delete any script or
+  scheduled job the bot made to start or check its own signal-cli.
+- **Who the bot answers.** `link` and `import` set `SIGNAL_ALLOWED_USERS` to the account's own number when
+  the bot has no list yet: on a phone you also use yourself, the bot answers only your Note to Self, never
+  your contacts. Add other numbers (comma-separated) in the Webapp under Settings > Messaging. A linked
+  device receives *everything* sent to that number, so a separate number just for the bot is cleaner.
+- **`apply`** points every bot that has a Signal account at the service, replacing an old address.
+- **Restarts lose nothing.** The daemon only fetches messages while the gateway is listening
+  (`--receive-mode on-connection`), so messages wait on Signal's servers while `apply` restarts it.
+- **Pictures and files a bot sends** are read by signal-cli from the data volume, which it mounts
+  read-only.
+- **Keep signal-cli current.** Signal stops accepting old versions after a few months. The version is
+  pinned, with its checksum, in `images/signal/Dockerfile`; `git pull` and `./family update` bring newer
+  pins. To move ahead on your own, set `SIGNAL_CLI_VERSION` and `SIGNAL_CLI_SHA256` in `.env`.
+- To let bots use the A2A tools from Signal chats too, add `"signal"` to `messaging_platforms` in
+  `family.toml`.
 
 ## Updating
 
@@ -255,6 +291,10 @@ fully compromised gateway should have a hard time reaching the machine underneat
   the per-member dashboards are supervised inside the gateway. If the gateway crashes or is restarted, the
   doors keep working once it is back.
 - **The real daemon has no network listener**, only a Unix socket that just the guard can open.
+- **The optional `signal` service** runs with no capabilities, a read-only filesystem and no published
+  port. Its HTTP API has no password, so it listens only on the gateway's loopback, where only the
+  gateway, the door and door-auth live; the door forwards nothing to it. It mounts the data volume
+  read-only (to send the files bots attach), so it could read, but not change, what is stored there.
 
 **What you should know**
 
@@ -306,10 +346,15 @@ scripted tool calls:
   another profile refused, WebSocket upgrade working.
 - The guard refusing 14 escape-style requests while Hermes's own calls passed; the firewall blocking
   private ranges from inside a sandbox.
+- The `signal` service: signal-cli 0.14.11 running read-only with no capabilities, reachable from the
+  gateway and not from the sandbox side; Hermes's Signal adapter connecting to it after `apply` replaced
+  an old sandbox address; `signal import` stopping the signal-cli in the owning sandbox only, and leaving
+  everything as it was when the copied store did not load; `backup` and `restore` carrying its volume.
 
 Not tested: a real model provider; the dashboard and Webapp UIs in an actual browser (only their HTTP and
-WebSocket endpoints); watching a screen through the admin Webapp; `restore` and `update` (`backup` was run and its archive checked); messaging
-platforms such as Telegram; Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet access
+WebSocket endpoints); watching a screen through the admin Webapp; `update` (`backup` and `restore` were run); messaging
+platforms such as Telegram; linking or moving a real Signal account (Signal's servers were out of
+reach); Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet access
 (the test environment had none).
 
 ## Files
@@ -317,10 +362,11 @@ platforms such as Telegram; Docker Desktop on Windows or macOS; the Sysbox varia
 | Path | What it is |
 |---|---|
 | `family.toml` | Your family, written by `init`; edit by hand for finer control |
-| `compose.yaml` | The six services |
+| `compose.yaml` | The six services, plus the optional `signal` |
+| `images/signal/` | signal-cli (native build, pinned and checksummed) for the `signal` service |
 | `images/door-auth/` | The doors' sign-in page and session check (`auth.py`, no dependencies) |
 | `family`, `family.ps1` | The launchers: find Python 3.11+ or fall back to a container |
-| `scripts/family.py` | init / apply / status / logins / update / backup / restore |
+| `scripts/family.py` | init / apply / status / logins / context / signal / update / backup / restore |
 | `images/tools/` | The container the launchers fall back to (Python plus the Docker CLI) |
 | `images/sandbox-host/` | Official `docker:dind` plus the egress firewall |
 | `images/sandbox-guard/` | The Docker API allowlist proxy (`guard.py`, about 300 lines, no dependencies) |
