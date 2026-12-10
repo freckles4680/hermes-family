@@ -114,6 +114,11 @@ the server calls it something else.
   From its profile menu they can also switch to the hub or anyone else's bot, with chats and live screens.
   Anyone with a family login can see and drive every bot there, so only hand logins to people you trust
   with all of them.
+  Each member's Webapp preferences (classic or new look, "show all profiles", theme, sidebar) are their
+  own: Hermes keeps one set for every browser, so the door hands these to door-auth, which keeps one per
+  member. A new member starts on the classic look, scoped to their own bot. Hermes 1.0's redesigned look
+  (Settings, or "Let's get to work" on its welcome page) always lists every bot's chats, grouped by bot;
+  its filter button narrows that list, per browser.
 - **The per-member dashboard door** (`:8080`) is closed by default and only shows a "use the Webapp"
   page. It is Hermes's older, more technical dashboard, scoped to one bot each. Everything members need
   is in the Webapp: chats, Scheduled jobs, Capabilities (skills, plugins, connectors, tools), Messaging,
@@ -173,12 +178,21 @@ For the hub (Hermes's default profile) and for every member:
   - *A2A* (`a2a_call` and friends): works from any chat surface listed under `messaging_platforms`. Every
     bot is reachable at one loopback listener inside the gateway, and each bot authenticates with its own
     token, so the receiver knows who is asking. Incoming messages are framed as untrusted.
-- **Family instructions.** The `instructions` text in `family.toml` goes into every profile's `SOUL.md`
-  (the first part of its system prompt), including bots made in the Webapp. It sits in a marked block at
-  the end of the file; the rest of `SOUL.md` is never changed, the block is updated in place, and the
-  first change keeps a copy of the original as `SOUL.md.before-family-instructions`. New chats pick it
-  up; chats already open keep the prompt they started with. (The optional per-member `soul` setting is
-  different: it replaces that member's whole `SOUL.md` on every `apply`.)
+- **What each bot knows about this setup.** Every profile's `SOUL.md` (the first part of its system
+  prompt), including bots made in the Webapp, gets a "Your setup" section: who the bot is for, the other
+  bots and how to reach them, that its tools run in its own sandbox (files in `/workspace` and `/root`,
+  no home network, no way to host something Hermes can reach), how to hand over a file
+  (`MEDIA:/workspace/<file>`), its Screen, Routines and the Library, that some tools are found with
+  `tool_search`, and to load the `hermes-agent` skill for questions about Hermes. Hermes's own prompt
+  only says "terminal backend: docker" and points bots at `/opt/data` paths their tools cannot see.
+- **Family instructions.** The `instructions` text in `family.toml` follows in the same block. The block
+  sits at the end of the file; the rest of `SOUL.md` is never changed, the block is updated in place, and
+  the first change keeps a copy of the original as `SOUL.md.before-family-instructions`. New chats pick
+  it up; chats already open keep the prompt they started with. (The optional per-member `soul` setting
+  is different: it replaces that member's whole `SOUL.md` on every `apply`.)
+- **File tools in the sandbox.** The official image limits Hermes's file tools to `/opt/data`, which only
+  exists in the gateway, so `write_file` and `patch` refused every file in a bot's sandbox.
+  `compose.yaml` adds the sandbox's own `/root`, `/workspace` and `/tmp` (`HERMES_WRITE_SAFE_ROOT`).
 - **Logins.** A password per member for the family Webapp (and the per-member dashboard door, if opened).
 
 ## Signal
@@ -227,9 +241,14 @@ git pull
 ```
 
 ```bash
+./family backup
+```
+
+```bash
 ./family update
 ```
 
+`backup` is optional but worth it before a major version: Hermes migrates its settings on first start.
 `git pull` never touches your `.env` or backups. If you edited `family.toml`, git keeps your edits and
 tells you if they clash with a change here.
 
@@ -328,6 +347,8 @@ fully compromised gateway should have a hard time reaching the machine underneat
   days (`login_days` in `family.toml`); the same sign-in covers both doors. Changing a member's password
   signs them out everywhere. Sessions are a signed cookie, so "sign out" (`/_family/logout`) forgets it on
   that device only. Eight wrong passwords for a name pause that name for five minutes.
+  door-auth also keeps each member's Webapp preferences (look, theme, sidebar; nothing secret) in its own
+  `family-prefs` volume, answering only for the member whose sign-in cookie it checks.
 - **The doors themselves speak plain HTTP.** Fine on a home network you trust; do not expose ports 8080 or
   9121 to the internet. For access from elsewhere, or for an `https://` address (which bot screens
   require), put a VPN such as Tailscale in front rather than port forwarding.
@@ -348,6 +369,10 @@ scripted tool calls:
   another profile refused, WebSocket upgrade working.
 - The guard refusing 14 escape-style requests while Hermes's own calls passed; the firewall blocking
   private ranges from inside a sandbox.
+- Hermes 1.0.0 (image of 2026-12-08): `apply`, the sandbox lock, the family Webapp landing each member
+  on their own bot even when "show all profiles" was on for the machine, one member's preferences not
+  reaching another, the setup section reaching a Webapp chat's system prompt, `write_file` into
+  `/workspace` and `/root`, and a `MEDIA:/workspace/...` file appearing as a download card.
 - The `signal` service: signal-cli 0.14.11 (Java build) running read-only with no capabilities,
   reachable from the gateway and not from the sandbox side; Hermes's Signal adapter connecting to it
   after `apply` replaced an old sandbox address; `signal import` stopping the signal-cli in the owning
@@ -367,7 +392,7 @@ reach); Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet
 | `family.toml` | Your family, written by `init`; edit by hand for finer control |
 | `compose.yaml` | The six services, plus the optional `signal` |
 | `images/signal/` | signal-cli (Java build on Java 25, pinned and checksummed) for the `signal` service |
-| `images/door-auth/` | The doors' sign-in page and session check (`auth.py`, no dependencies) |
+| `images/door-auth/` | The doors' sign-in page, session check and per-member Webapp preferences (`auth.py`, no dependencies) |
 | `family`, `family.ps1` | The launchers: find Python 3.11+ or fall back to a container |
 | `scripts/family.py` | init / apply / status / logins / context / signal / update / backup / restore |
 | `images/tools/` | The container the launchers fall back to (Python plus the Docker CLI) |

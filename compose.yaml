@@ -102,6 +102,11 @@ services:
       # Lets the family Webapp door (port 9121) vouch for a member it has
       # already signed in. Never leaves the gateway's own loopback.
       HERMES_DASHBOARD_SESSION_TOKEN: ${WEBAPP_DOOR_TOKEN:-}
+      # Where the file tools may write. The image allows only /opt/data, but
+      # every bot's file tools run in its sandbox, where its files are /root
+      # and /workspace (and /tmp); without these, write_file and patch refuse
+      # every file a bot owns.
+      HERMES_WRITE_SAFE_ROOT: /opt/data:/root:/workspace:/tmp
     volumes:
       - hermes-data:/opt/data
       - sandbox-run:/run/sandbox
@@ -162,6 +167,7 @@ services:
     read_only: true
     volumes:
       - family-config:/etc/family:ro
+      - family-prefs:/var/lib/family-prefs   # each member's own Webapp preferences
 
   door:
     image: caddy:${CADDY_TAG:-2-alpine}
@@ -259,4 +265,5 @@ volumes:
   sandbox-images:   # sandbox images and container layers
   family-config:    # generated: member logins (hashed) and dashboard ports
   door-state:       # Caddy's own state
+  family-prefs:     # each member's Webapp preferences (theme, view, ...), kept by door-auth
   signal-data:      # signal-cli's accounts (only with the signal service)

@@ -4,6 +4,11 @@ Caddy asks GET /verify for every request (forward_auth). A valid cookie gets
 200 and the member's name in X-Family-User; anything else is sent to the
 sign-in page. Members and their password hashes come from /etc/family/users.json,
 written by `family apply`. No dependencies beyond the standard library.
+
+It also answers the Webapp's /api/ui-preferences for signed-in members. Hermes
+keeps those preferences (theme, classic or new look, "show all profiles", ...)
+in one store shared by every browser; here each member gets their own, so one
+person's choices don't change what the others see when they sign in.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
 
 USERS_FILE = os.environ.get("USERS_FILE", "/etc/family/users.json")
+PREFS_DIR = os.environ.get("PREFS_DIR", "/var/lib/family-prefs")
 LISTEN = ("127.0.0.1", int(os.environ.get("AUTH_PORT", "9100")))
 COOKIE = "family_session"
 MAX_FAILURES, LOCK_SECONDS = 8, 300      # per login name, then a pause
@@ -98,6 +104,72 @@ def note_failure(user: str) -> None:
         _failures.setdefault(user, []).append(time.time())
 
 
+# --- per-member Webapp preferences -------------------------------------------
+# The same document Hermes serves at /api/ui-preferences (hermes_cli/ui_preferences.py):
+# {"exists", "revision", "values", "generation"}; PATCH {"values": {key: str|null}, "seed": bool}.
+PREF_PREFIXES = ("hermes.desktop.", "hermes-desktop-", "hermes-onboarding-")
+# A member starts in their own profile (classic look, not the every-profile view).
+# The redesigned look of Hermes 1.0 always lists every bot's chats; each member
+# can switch to it for themselves in Settings.
+PREF_DEFAULTS = {"hermes.desktop.showAllProfiles": "false", "hermes.desktop.agentShell.v1": "false"}
+MAX_PREF_KEYS, MAX_PREF_VALUE, MAX_PREF_TOTAL = 512, 256 * 1024, 2 * 1024 * 1024
+
+
+def _prefs_path(user: str) -> str:
+    return os.path.join(PREFS_DIR, hashlib.sha256(user.encode()).hexdigest()[:32] + ".json")
+
+
+def read_prefs(user: str) -> dict:
+    """The member's store, created with the defaults on first use (so a browser's first
+    contact, which only adds keys the store lacks, can't bring back a shared choice)."""
+    path = _prefs_path(user)
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        values = {k: v for k, v in doc.get("values", {}).items() if isinstance(v, str)}
+        return {"exists": True, "revision": int(doc.get("revision", 1)), "values": values,
+                "generation": str(doc.get("generation") or "family")}
+    except (OSError, ValueError, AttributeError):
+        return write_prefs(user, {"revision": 0, "values": dict(PREF_DEFAULTS), "generation": secrets.token_hex(8)})
+
+
+def write_prefs(user: str, doc: dict) -> dict:
+    doc = {"exists": True, "revision": doc["revision"] + 1, "values": doc["values"], "generation": doc["generation"]}
+    os.makedirs(PREFS_DIR, exist_ok=True)
+    tmp = _prefs_path(user) + f".{secrets.token_hex(4)}.tmp"
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        json.dump({"version": 1, **{k: doc[k] for k in ("generation", "revision", "values")}}, f)
+    os.replace(tmp, _prefs_path(user))
+    return doc
+
+
+def patch_prefs(user: str, body: dict) -> dict:
+    changes = body.get("values") or {}
+    if not isinstance(changes, dict):
+        raise ValueError("values must be an object")
+    for key, value in changes.items():
+        if not (isinstance(key, str) and key.startswith(PREF_PREFIXES) and len(key) <= 256):
+            raise ValueError(f"unsupported key {key!r}")
+        if value is not None and (not isinstance(value, str) or len(value) > MAX_PREF_VALUE):
+            raise ValueError(f"unsupported value for {key}")
+    with _lock:
+        doc = read_prefs(user)
+        values = dict(doc["values"])
+        for key, value in changes.items():
+            if body.get("seed"):        # first contact: only fill what the store lacks
+                if value is not None and key not in values:
+                    values[key] = value
+            elif value is None:
+                values.pop(key, None)
+            else:
+                values[key] = value
+        if values == doc["values"]:
+            return doc
+        if len(values) > MAX_PREF_KEYS or sum(len(k) + len(v) for k, v in values.items()) > MAX_PREF_TOTAL:
+            raise ValueError("preferences store is full")
+        return write_prefs(user, {**doc, "values": values})
+
+
 def safe_next(target: str | None) -> str:
     target = target or "/"
     if not target.startswith("/") or target.startswith("//") or "\\" in target or target.startswith("/_family/"):
@@ -155,8 +227,34 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, PAGE % {"error": html.escape(error), "username": html.escape(username, quote=True),
                                    "next": html.escape(target, quote=True)}, content_type="text/html; charset=utf-8")
 
+    def prefs(self, method: str):
+        user = session_user(config(), self.headers.get("Cookie"))
+        if not user:
+            return self.reply(401, '{"detail": "sign in first"}', content_type="application/json")
+        try:
+            if method == "GET":
+                with _lock:
+                    doc = read_prefs(user)
+            else:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > MAX_PREF_TOTAL + 65536:
+                    raise ValueError("request too large")
+                doc = patch_prefs(user, json.loads(self.rfile.read(length) or b"{}"))
+        except ValueError as exc:
+            return self.reply(400, json.dumps({"detail": str(exc)}), content_type="application/json")
+        except OSError:
+            return self.reply(503, '{"detail": "preferences store unavailable"}', content_type="application/json")
+        self.reply(200, json.dumps(doc), content_type="application/json")
+
+    def do_PATCH(self):
+        if urlsplit(self.path).path == "/api/ui-preferences":
+            return self.prefs("PATCH")
+        self.reply(404, "not found")
+
     def do_GET(self):
         cfg, url = config(), urlsplit(self.path)
+        if url.path == "/api/ui-preferences":
+            return self.prefs("GET")
         if url.path == "/verify":
             user = session_user(cfg, self.headers.get("Cookie"))
             if user:

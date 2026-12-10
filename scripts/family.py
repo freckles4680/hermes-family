@@ -514,18 +514,23 @@ import pathlib, sys
 path = pathlib.Path(sys.argv[1]) / "SOUL.md"
 if not path.exists():
     sys.exit("no SOUL.md")
-start = "<!-- family instructions: written by `family apply` from family.toml; edit them there -->"
-end = "<!-- end of family instructions -->"
+# The block's markers; the second pair is its earlier name, replaced in place.
+MARKERS = [("<!-- family setup: written by `family apply` (family.toml, scripts/family.py); change it there -->",
+            "<!-- end of family setup -->"),
+           ("<!-- family instructions: written by `family apply` from family.toml; edit them there -->",
+            "<!-- end of family instructions -->")]
 wanted = sys.stdin.read().strip()
 old = path.read_text()
-if old.count(start) > 1 or old.count(start) != old.count(end):
-    sys.exit("SOUL.md has damaged family-instruction markers; fix them by hand")
-block = (start + "\n# Family instructions\n\n" + wanted + "\n" + end) if wanted else ""
-i = old.find(start)
-if i >= 0:
+found = [(s, e) for s, e in MARKERS if s in old or e in old]
+if len(found) > 1 or any(old.count(s) != 1 or old.count(e) != 1 for s, e in found):
+    sys.exit("SOUL.md has damaged family-setup markers; fix them by hand")
+block = (MARKERS[0][0] + "\n" + wanted + "\n" + MARKERS[0][1]) if wanted else ""
+if found:
+    start, end = found[0]
+    i = old.find(start)
     j = old.find(end, i)
     if j < 0:
-        sys.exit("SOUL.md has damaged family-instruction markers; fix them by hand")
+        sys.exit("SOUL.md has damaged family-setup markers; fix them by hand")
     j += len(end)
     if block:
         new = old[:i] + block + old[j:]
@@ -548,13 +553,68 @@ if new != old:
 """
 
 
+def family_setup(name: str, family: dict) -> str:
+    """What every bot should know about this setup, plus the family's own instructions."""
+    bots = {"default": family["hub"], **{m["name"]: m for m in family["member"]}}
+    me = bots.get(name)
+    label = lambda n: "hub" if n == "default" else n
+    if me is None:
+        who = f"You are {name}, a bot made in the Hermes Webapp, part of this family's Hermes."
+    elif name == "default":
+        who = f"You are {me.get('title', 'the hub')}, the family's shared assistant. {me.get('description', '')}"
+    else:
+        who = (f"You are {me.get('title', name)}, the bot of the family member who signs in as \"{name}\". "
+               f"{me.get('description', '')}")
+    roster = "\n".join(f"- {b.get('title', label(n))} ({label(n)}): {b.get('description', '').strip()}"
+                       for n, b in bots.items() if n != name)
+    reach = ("Message them with message_agent in your Bot Chat, or with the a2a tools (a2a_call) from any chat."
+             if me is not None else "")
+    text = f"""# Your setup
+
+{who.strip()}
+The other bots in this family's Hermes:
+{roster}
+{reach}
+
+## Where your tools run
+- Your terminal, files, code and web browser run in your own Linux sandbox (a container), not on the
+  machine Hermes runs on. Paths Hermes mentions under /opt/data (your profile, memory, skills) are on
+  that machine and invisible to your tools; use your memory and skill tools for those.
+- Your own files: /workspace and /root (your home). Both survive restarts and updates. Software you
+  install elsewhere in the sandbox may be gone after an update, so keep notes on how you set it up.
+- To give the family a file, save it under /workspace or /root and write MEDIA:/workspace/<file>.
+- The sandbox reaches the internet but not the home network (router, NAS, other devices) or Hermes
+  itself. A server or messaging bridge you start there can't be reached by Hermes or the family; say
+  the family's admin has to set it up instead. Your sandbox settings are locked.
+
+## Your Screen
+You have your own desktop, the Screen, inside your sandbox; your web browser runs on it visibly and
+keeps its logins. Family members can watch it and take over from the Hermes Webapp, so when a site
+needs a login, a CAPTCHA or a decision, say so and ask them to take over your Screen.
+
+## How the family uses Hermes
+- They talk to you in the Hermes Webapp (also on their phones). Each member signs in and lands on
+  their own bot, and everyone can see every bot.
+- Routines (called Scheduled jobs in the classic look) run on their own and report back; you can create
+  them with the cronjob tool. Files and pages you make show up in the Library (Artifacts).
+- Not every tool is listed up front. Before saying you can't do something, look for a tool with
+  tool_search (for example "a2a_call", "cronjob").
+- Your memory and skills are your own; the other bots don't see them.
+- For anything about Hermes itself (Routines, skills, memory, settings, the Webapp, messaging apps),
+  load the hermes-agent skill first instead of guessing."""
+    instructions = str(family["defaults"].get("instructions", "")).strip()
+    if instructions:
+        text += "\n\n# Family instructions\n\n" + instructions
+    return text
+
+
 def set_instructions(name: str, family: dict) -> None:
     home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
     result = compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
-                     SET_INSTRUCTIONS, home, check=False,
-                     stdin=str(family["defaults"].get("instructions", "")).encode())
+                     SET_INSTRUCTIONS, home, check=False, stdin=family_setup(name, family).encode())
     if result.returncode != 0:
-        say(f"  {name}: family instructions not added ({text(result).strip().splitlines()[-1] if text(result).strip() else 'error'})")
+        say(f"  {name}: family setup not written to SOUL.md "
+            f"({text(result).strip().splitlines()[-1] if text(result).strip() else 'error'})")
 
 
 def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], existing: set[str]) -> None:
@@ -636,6 +696,8 @@ CADDY_HEAD = """# Generated by scripts/family.py from family.toml. Do not edit: 
 	handle {
 		route {
 			import signed_in
+			# Webapp preferences are kept per member by door-auth, not shared.
+			reverse_proxy /api/ui-preferences 127.0.0.1:9100
 			map {http.request.header.X-Family-User} {upstream} {
 """
 
@@ -668,6 +730,10 @@ CADDY_WEBAPP = """:9121 {
 	handle {
 		route {
 			import signed_in
+			# Hermes shares Webapp preferences (classic or new look, "show all
+			# profiles", theme, ...) between everyone who opens it. door-auth keeps
+			# them per member instead, so one person's choices don't follow another.
+			reverse_proxy /api/ui-preferences 127.0.0.1:9100
 			# Open the Webapp on the signed-in member's own bot. They can still
 			# switch to the hub or another bot from the profile menu.
 			@landing {
@@ -791,17 +857,41 @@ def cmd_apply(args: argparse.Namespace) -> None:
     say("opening each bot's permanent Bot Chat (needs a working model)...")
     failed = []
     for name in ["default", *[m["name"] for m in family["member"]]]:
+        if has_session(name, "Bot Chat"):
+            continue  # Hermes 1.0 refuses to open a chat someone has open, so leave existing ones be
         scope = [] if name == "default" else ["-p", name]
         result = compose("exec", "-T", "gateway", "hermes", *scope, "chat", "-Q", "-c", "Bot Chat",
                          "--create-if-missing", "-q",
                          "Setup check: you are now part of the family roster. Reply with one short line.", check=False,
                          timeout=180)
         if result.returncode != 0:
-            failed.append(name)
+            lines = text(result).strip().splitlines()
+            failed.append(f"{'hub' if name == 'default' else name} ({lines[-1][:160] if lines else 'no answer'})")
     if failed:
-        say(f"  not created for: {', '.join(failed)}. Set up a model first (README, step 2), then re-run apply.")
+        say("  not created for: " + "; ".join(failed) + ".\n  Check that the bot's model answers (README, step 2), "
+            "then re-run apply.")
     say("")
     cmd_status(args)
+
+
+# Whether a profile has a chat with this title. Falls back to "no" if Hermes
+# moves this lookup, so apply then just tries to create it as before.
+HAS_SESSION = r"""
+import sys, warnings
+warnings.simplefilter("ignore")
+try:
+    from hermes_state import SessionDB
+    print("yes" if SessionDB().resolve_session_by_title(sys.argv[1]) else "no")
+except Exception:
+    print("no")
+"""
+
+
+def has_session(name: str, title: str) -> bool:
+    home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
+    r = compose("exec", "-T", "-u", "hermes", "-e", f"HERMES_HOME={home}", "-w", "/opt/hermes", "gateway",
+                "/opt/hermes/.venv/bin/python", "-c", HAS_SESSION, title, check=False)
+    return text(r).strip().splitlines()[-1:] == ["yes"]
 
 
 def list_profiles() -> set[str]:
