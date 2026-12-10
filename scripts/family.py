@@ -1073,11 +1073,25 @@ def configure_signal(env: dict[str, str]) -> None:
     """apply: every profile with a Signal account talks to the signal service."""
     if not signal_enabled(env):
         return
+    answer = signal_rpc("listAccounts", timeout=20)
+    held = {a.get("number") for a in answer.get("result") or []}
     for name, vals in signal_profiles().items():
-        if vals.get("SIGNAL_ACCOUNT") and vals.get("SIGNAL_HTTP_URL") != SIGNAL_URL:
+        number, label = vals.get("SIGNAL_ACCOUNT"), "hub" if name == "default" else name
+        if not number:
+            continue
+        if vals.get("SIGNAL_HTTP_URL") != SIGNAL_URL:
             hermes(name, "config", "set", "SIGNAL_HTTP_URL", SIGNAL_URL)
-            say(f"  {'hub' if name == 'default' else name}: Signal now goes through the signal service "
+            say(f"  {label}: Signal now goes through the signal service "
                 f"(was {vals.get('SIGNAL_HTTP_URL') or 'unset'})")
+        # The bot listens for this number; if the service doesn't hold it, nothing ever arrives
+        # and nothing is logged as an error, so say it here.
+        if "result" not in answer:
+            say(f"  {label}: warning: the signal service did not answer ({answer['error'].get('message')}); "
+                "see `docker compose logs signal`")
+        elif number not in held:
+            say(f"  {label}: warning: Signal account {masked(number)} is not in the signal service, so no messages "
+                f"reach this bot. Move it there with `{CMD} signal import`, or link it with "
+                f"`{CMD} signal link {label}`.")
 
 
 def restart_gateway_for_signal() -> None:
@@ -1091,19 +1105,26 @@ def cmd_signal_status(_: argparse.Namespace) -> None:
     if not signal_enabled(env):
         say(f"The signal service is off. Turn it on by linking an account: `{CMD} signal link <profile>`,\n"
             f"or by moving one a bot set up in its sandbox: `{CMD} signal import`.")
-    else:
+    held = None
+    if signal_enabled(env):
         compose("ps", "signal", "--format", "table {{.Service}}\t{{.Status}}", quiet=False)
         answer = signal_rpc("listAccounts", timeout=10)
         if "result" in answer:
-            numbers = [a.get("number", "?") for a in answer["result"]]
-            say(f"Accounts in the signal service: {', '.join(map(masked, numbers)) or 'none yet'}")
+            held = [a.get("number", "?") for a in answer["result"]]
+            say(f"Accounts in the signal service: {', '.join(map(masked, held)) or 'none yet'}")
         else:
             say(f"The signal service did not answer: {answer['error'].get('message')}")
     for name, vals in signal_profiles().items():
         if vals.get("SIGNAL_ACCOUNT"):
-            url = vals.get("SIGNAL_HTTP_URL", "")
-            note = "" if url == SIGNAL_URL else f"  <- uses {url or 'no URL'}; `{CMD} apply` points it at the service"
-            say(f"  {'hub' if name == 'default' else name}: {masked(vals['SIGNAL_ACCOUNT'])}{note}")
+            url, label = vals.get("SIGNAL_HTTP_URL", ""), "hub" if name == "default" else name
+            if url != SIGNAL_URL:
+                note = f"  <- uses {url or 'no URL'}; `{CMD} apply` points it at the service"
+            elif held is not None and vals["SIGNAL_ACCOUNT"] not in held:
+                note = (f"  <- not in the signal service, so nothing arrives: `{CMD} signal import` "
+                        f"(or `{CMD} signal link {label}`)")
+            else:
+                note = "  (ok)" if held is not None else ""
+            say(f"  {label}: {masked(vals['SIGNAL_ACCOUNT'])}{note}")
     for old in last_json(gateway_python(FIND_OLD_STORES, user="0"), []):
         say(f"Not moved yet: a signal-cli store in {old['profile']}'s sandbox "
             f"({', '.join(map(masked, old['numbers'])) or 'no account'}). Move it with `{CMD} signal import`.")
