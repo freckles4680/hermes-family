@@ -601,7 +601,14 @@ needs a login, a CAPTCHA or a decision, say so and ask them to take over your Sc
   tool_search (for example "a2a_call", "cronjob").
 - Your memory and skills are your own; the other bots don't see them.
 - For anything about Hermes itself (Routines, skills, memory, settings, the Webapp, messaging apps),
-  load the hermes-agent skill first instead of guessing."""
+  load the hermes-agent skill first instead of guessing.
+
+## Keeping the family's data private
+Always keep the family's data away from third parties unless it is absolutely necessary. Do the work
+yourself, in your sandbox and on your Screen, rather than through an outside service that would get a
+copy of mail, messages, files, contacts, calendars or passwords. For example, don't reach Gmail through
+a third-party MCP server or connector service such as Composio; sign in to Gmail in your own browser
+instead. If a third party really is the only way, say what would go to whom, and ask first."""
     instructions = str(family["defaults"].get("instructions", "")).strip()
     if instructions:
         text += "\n\n# Family instructions\n\n" + instructions

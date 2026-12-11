@@ -183,7 +183,9 @@ For the hub (Hermes's default profile) and for every member:
   bots and how to reach them, that its tools run in its own sandbox (files in `/workspace` and `/root`,
   no home network, no way to host something Hermes can reach), how to hand over a file
   (`MEDIA:/workspace/<file>`), its Screen, Routines and the Library, that some tools are found with
-  `tool_search`, and to load the `hermes-agent` skill for questions about Hermes. Hermes's own prompt
+  `tool_search`, to load the `hermes-agent` skill for questions about Hermes, and to keep the family's
+  data away from third parties unless it is absolutely necessary (no Gmail through an outside MCP
+  service such as Composio; ask first if a third party is the only way). Hermes's own prompt
   only says "terminal backend: docker" and points bots at `/opt/data` paths their tools cannot see.
 - **Family instructions.** The `instructions` text in `family.toml` follows in the same block. The block
   sits at the end of the file; the rest of `SOUL.md` is never changed, the block is updated in place, and
