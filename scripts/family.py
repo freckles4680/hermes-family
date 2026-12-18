@@ -1298,7 +1298,8 @@ def refresh_sandboxes(outdated: list[tuple[str, str]]) -> None:
         say(f"  warning: not every old sandbox was removed ({lines[-1] if lines else 'error'}); run update again")
     # The old images are now unused; in this daemon they are only ever old sandbox images.
     freed = re.search(r"Total reclaimed space: (\S+)", text(sandbox_docker("image", "prune", "-f")))
-    say("  each comes back on the new image at its bot's next tool call; /workspace and /root are kept"
+    say("  each comes back on the new image at its bot's next tool call; /workspace and /root are kept,\n"
+        "  but its browser is signed out of every site"
         + (f" (freed {freed.group(1)} of old images)" if freed and freed.group(1) != "0B" else ""))
 
 
@@ -1317,7 +1318,7 @@ def cmd_update(args: argparse.Namespace) -> None:
     else:
         bots = ", ".join(sorted({bot for _, bot in outdated}))
         say(f"\nStill on an older sandbox image: {bots}. To move them, run `{CMD} update --sandboxes`\n"
-            "(anything a bot left running in its sandbox stops; /workspace and /root are kept).")
+            "(/workspace and /root are kept; their browsers' site logins and anything left running there are not).")
 
 
 def cmd_backup(_: argparse.Namespace) -> None:

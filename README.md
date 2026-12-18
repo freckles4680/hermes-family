@@ -172,7 +172,8 @@ For the hub (Hermes's default profile) and for every member:
   container.
 - **Headed browser.** `browser.headed: true` and `bot_desktop.placement: terminal`: the bot's desktop
   screen and Chromium run *inside that same sandbox*, and Hermes refuses to fall back to the gateway.
-  Browser logins persist per bot.
+  Browser logins persist per bot, across restarts and updates, until that bot's sandbox is rebuilt
+  (`./family update --sandboxes`).
 - **Messaging between bots**, two ways:
   - *Bot Mode* (`message_agent`): Hermes's native bot-to-bot messaging with a roster of who does what.
     Available in each bot's permanent "Bot Chat".
@@ -269,8 +270,10 @@ new sandbox image in the same run:
 
 After the update it removes each sandbox container that runs an older image, then the old image itself.
 Each sandbox comes back on the new image at its bot's next tool call, and files under `/workspace` and
-`/root` are kept. Anything a bot left running inside its sandbox (a server, a download) stops, and so does
-the bot's Screen until the sandbox is back. Sandboxes already on the new image are left alone.
+`/root` are kept. Lost with each old sandbox: the sites its browser was signed in to (Hermes keeps the
+browser profile in the sandbox's own `/home/pn`, not in `/root`), software installed outside `/root` and
+`/workspace`, and anything the bot left running there (a server, a download). Sandboxes already on the
+new image are left alone, so after a run that rebuilt nothing, no one is signed out.
 
 ## Rebuilding from nothing
 
