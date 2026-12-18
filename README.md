@@ -151,6 +151,7 @@ home-network or VPN address, never a public one.
 | See what is running | `./family status` |
 | Re-pin the model context window (after switching models) | `./family context` |
 | Update Hermes | `./family update` |
+| Update Hermes and every bot's sandbox | `./family update --sandboxes` |
 | Back up everything | `./family backup` |
 | Restore a backup | `./family restore backups/<file>` |
 | Chat with a bot from a terminal | `docker compose exec gateway hermes -p wife chat` |
@@ -258,17 +259,18 @@ To pin a version instead of following `latest`, set `HERMES_TAG` in `.env` (for 
 number) and run `update`. Hermes migrates its own config on start and backs it up first. `update` also
 rebuilds the two small helper images on fresh base images, then re-applies `family.toml`.
 
-A bot's sandbox container keeps the image it was created from. To move a bot to a newer sandbox image,
-pull it and remove that bot's container; the next tool call recreates it, and files under `/workspace` and
-`/root` are kept:
+A bot's sandbox container keeps the image it was created from, so after `update` some bots may still run
+an older sandbox image; `update` names them. To move every bot (bots made in the Webapp included) onto the
+new sandbox image in the same run:
 
 ```bash
-docker compose exec -u hermes gateway docker pull nousresearch/hermes-sandbox:desktop
+./family update --sandboxes
 ```
 
-```bash
-docker compose exec -u hermes gateway sh -c 'docker rm -f $(docker ps -aq --filter label=hermes-profile=wife)'
-```
+After the update it removes each sandbox container that runs an older image, then the old image itself.
+Each sandbox comes back on the new image at its bot's next tool call, and files under `/workspace` and
+`/root` are kept. Anything a bot left running inside its sandbox (a server, a download) stops, and so does
+the bot's Screen until the sandbox is back. Sandboxes already on the new image are left alone.
 
 ## Rebuilding from nothing
 
@@ -380,9 +382,13 @@ scripted tool calls:
   after `apply` replaced an old sandbox address; `signal import` stopping the signal-cli in the owning
   sandbox only, leaving everything as it was when the copied store did not load or the service did not
   start; `backup` and `restore` carrying its volume.
+- `update --sandboxes` against a simulated newer sandbox image (Docker Hub was out of reach, so its two
+  pull steps were skipped): without the flag `update` named the three bots on the old image; with it
+  their sandboxes (one bot made in the Webapp) were removed, the old image deleted, and each came back
+  on the new image at its next command with its `/workspace` file.
 
 Not tested: a real model provider; the dashboard and Webapp UIs in an actual browser (only their HTTP and
-WebSocket endpoints); watching a screen through the admin Webapp; `update` (`backup` and `restore` were run); messaging
+WebSocket endpoints); watching a screen through the admin Webapp; `update` pulling real new images (`backup` and `restore` were run); messaging
 platforms such as Telegram; linking or moving a real Signal account (Signal's servers were out of
 reach); Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet access
 (the test environment had none).

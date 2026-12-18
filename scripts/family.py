@@ -6,6 +6,7 @@
     ./family status     show services, profiles and addresses
     ./family logins     print every login and password
     ./family update     pull newer official images, then apply
+                        (--sandboxes: also move every bot's sandbox onto the new sandbox image)
     ./family context    re-pin MODEL_CONTEXT_LENGTH for every profile (quick)
     ./family backup     save all Hermes state to backups/
     ./family restore F  replace all Hermes state from a backup
@@ -1262,13 +1263,61 @@ def cmd_logins(_: argparse.Namespace) -> None:
         say(f"The same logins also open each member's own dashboard at {door_url}.")
 
 
+def sandbox_docker(*args: str) -> subprocess.CompletedProcess:
+    """Docker on the private daemon that holds every bot's sandbox container. Admin work goes to
+    the daemon directly: the gateway's socket (sandbox-guard) refuses calls such as image prune."""
+    return compose("exec", "-T", "sandbox-host", "docker", "-H", "unix:///run/dockerd/docker.sock", *args,
+                   check=False)
+
+
+def outdated_sandboxes() -> list[tuple[str, str]]:
+    """(container, bot) for each sandbox container created from an older copy of its image.
+
+    Hermes labels each sandbox with its profile, bots made in the Webapp included. Apply has
+    just pulled the family's sandbox image; any other image a bot uses is pulled here."""
+    ids = re.findall(r"^[0-9a-f]{12,64}$", text(sandbox_docker("ps", "-aq", "--filter", "label=hermes-profile")), re.M)
+    if not ids:
+        return []
+    rows = re.findall(r"^([0-9a-f]{64}) (sha256:[0-9a-f]{64}) (\S+) (\S+)$", text(sandbox_docker(
+        "inspect", "-f", '{{.Id}} {{.Image}} {{.Config.Image}} {{index .Config.Labels "hermes-profile"}}', *ids)), re.M)
+    newest = {}
+    for image in {row[2] for row in rows}:
+        if image != SANDBOX_IMAGE:
+            sandbox_docker("pull", "-q", image)
+        found = re.findall(r"^sha256:[0-9a-f]{64}$", text(sandbox_docker("image", "inspect", "-f", "{{.Id}}", image)), re.M)
+        newest[image] = found[0] if found else None
+    return [(cid, "hub" if bot == "default" else bot) for cid, used, image, bot in rows
+            if newest[image] and used != newest[image]]
+
+
+def refresh_sandboxes(outdated: list[tuple[str, str]]) -> None:
+    say(f"moving {', '.join(sorted({bot for _, bot in outdated}))} onto the new sandbox image...")
+    removed = sandbox_docker("rm", "-f", *(cid for cid, _ in outdated))
+    if removed.returncode != 0:
+        lines = text(removed).strip().splitlines()
+        say(f"  warning: not every old sandbox was removed ({lines[-1] if lines else 'error'}); run update again")
+    # The old images are now unused; in this daemon they are only ever old sandbox images.
+    freed = re.search(r"Total reclaimed space: (\S+)", text(sandbox_docker("image", "prune", "-f")))
+    say("  each comes back on the new image at its bot's next tool call; /workspace and /root are kept"
+        + (f" (freed {freed.group(1)} of old images)" if freed and freed.group(1) != "0B" else ""))
+
+
 def cmd_update(args: argparse.Namespace) -> None:
     say("pulling the official images named in .env / compose.yaml...")
     compose("pull", "--ignore-buildable", quiet=False)
     compose("build", "--pull", quiet=False)
     cmd_apply(args)
-    say("\nSandbox containers keep running on the image they were created from. To move a bot onto a newer\n"
-        "sandbox image, see README \"Updating\".")
+    # Apply has just restarted the gateway, which ended any task a bot had running.
+    outdated = outdated_sandboxes()
+    if not outdated:
+        say("\nEvery bot's sandbox is on the current sandbox image.")
+    elif args.sandboxes:
+        say("")
+        refresh_sandboxes(outdated)
+    else:
+        bots = ", ".join(sorted({bot for _, bot in outdated}))
+        say(f"\nStill on an older sandbox image: {bots}. To move them, run `{CMD} update --sandboxes`\n"
+            "(anything a bot left running in its sandbox stops; /workspace and /root are kept).")
 
 
 def cmd_backup(_: argparse.Namespace) -> None:
@@ -1343,8 +1392,12 @@ def main() -> None:
     init.add_argument("--no-prompt", action="store_true", help="keep family.toml as it is and only generate secrets")
     init.set_defaults(fn=cmd_init)
     for name, fn in (("apply", cmd_apply), ("status", cmd_status), ("logins", cmd_logins),
-                     ("update", cmd_update), ("backup", cmd_backup), ("context", cmd_context)):
+                     ("backup", cmd_backup), ("context", cmd_context)):
         sub.add_parser(name).set_defaults(fn=fn)
+    update = sub.add_parser("update")
+    update.add_argument("--sandboxes", action="store_true",
+                        help="also move every bot's sandbox onto the new sandbox image")
+    update.set_defaults(fn=cmd_update)
     signal = sub.add_parser("signal", help="Hermes's Signal channel (README, \"Signal\")")
     sig = signal.add_subparsers(dest="signal_command", required=True)
     sig.add_parser("status").set_defaults(fn=cmd_signal_status)
