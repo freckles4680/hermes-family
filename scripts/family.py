@@ -1270,8 +1270,12 @@ def sandbox_docker(*args: str) -> subprocess.CompletedProcess:
                    check=False)
 
 
+def bot_label(profile: str) -> str:
+    return "hub" if profile == "default" else profile
+
+
 def outdated_sandboxes() -> list[tuple[str, str]]:
-    """(container, bot) for each sandbox container created from an older copy of its image.
+    """(container, profile) for each sandbox container created from an older copy of its image.
 
     Hermes labels each sandbox with its profile, bots made in the Webapp included. Apply has
     just pulled the family's sandbox image; any other image a bot uses is pulled here."""
@@ -1286,21 +1290,151 @@ def outdated_sandboxes() -> list[tuple[str, str]]:
             sandbox_docker("pull", "-q", image)
         found = re.findall(r"^sha256:[0-9a-f]{64}$", text(sandbox_docker("image", "inspect", "-f", "{{.Id}}", image)), re.M)
         newest[image] = found[0] if found else None
-    return [(cid, "hub" if bot == "default" else bot) for cid, used, image, bot in rows
-            if newest[image] and used != newest[image]]
+    return [(cid, profile) for cid, used, image, profile in rows
+            if newest[image] and used != newest[image] and PROFILE_NAME_RE.match(profile)]
+
+
+# A sandbox's browser keeps its profile (cookies, so its site logins) in the home folder of Hermes's
+# desktop user inside the container, not in the kept /root or /workspace, so a rebuilt sandbox would
+# start signed out of every site. Rebuilding carries the profile over through this folder on the
+# sandbox daemon's own volume, which neither the gateway nor any bot can see and backups leave out.
+CARRYOVER = "/var/lib/docker/family-browser-carryover"
+PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+# sandbox-host shell: save the browser profile of stopped container $1 into $2 ($3 = desktop user).
+SAVE_BROWSER = r"""
+set -eu
+D="docker -H unix:///run/dockerd/docker.sock"
+cid=$1; dest=$2; user=$3
+home=$($D cp "$cid:/etc/passwd" - 2>/dev/null | tar -xO 2>/dev/null | awk -F: -v u="$user" '$1 == u {print $6}')
+if [ -z "$home" ] || [ "$home" = /root ]; then echo kept; exit 0; fi  # /root is a kept folder already
+mkdir -p "$(dirname "$dest")"; chmod 700 "$(dirname "$dest")"
+rm -rf "$dest.new"; mkdir "$dest.new"
+if $D cp -a "$cid:$home/.hermes/bot-desktop/browser-profile" "$dest.new/browser-profile" >/dev/null 2>&1; then
+  printf %s "$home" > "$dest.new/home"; rm -rf "$dest"; mv "$dest.new" "$dest"; echo saved
+else
+  rm -rf "$dest.new"; echo none  # this browser was never used; an older saved copy, if any, stays
+fi
+"""
+
+# sandbox-host shell: put the profile saved in $2 into running container $1 for desktop user $3,
+# unless its browser has been used there already (then that newer profile wins and the saved one
+# stays where it is). The copy loses file ownership on the way, so it is handed back to the user.
+RESTORE_BROWSER = r"""
+set -eu
+D="docker -H unix:///run/dockerd/docker.sock"
+cid=$1; saved=$2; user=$3
+home=$(cat "$saved/home"); parent="$home/.hermes/bot-desktop"; target="$parent/browser-profile"
+if $D exec "$cid" test -e "$target"; then echo in-use; exit 0; fi
+$D exec -u 0 "$cid" mkdir -p "$parent"
+$D cp "$saved/browser-profile" "$cid:$parent/" >/dev/null
+$D exec -u 0 "$cid" sh -c 'cd "$1" && rm -f SingletonLock SingletonCookie SingletonSocket DevToolsActivePort' sh "$target"
+$D exec -u 0 "$cid" chown -R "$user:" "$target"
+$D exec -u 0 "$cid" chown "$user:" "$home/.hermes" "$parent"
+$D exec -u 0 "$cid" chmod 777 "$home/.hermes" "$parent"  # as Hermes makes them
+rm -rf "$saved"; echo restored
+"""
+
+# In the gateway, with HERMES_HOME set to a profile: Hermes's own terminal tool builds that bot's
+# sandbox from the bot's settings, as a chat would (the bot's next chat reuses it). No model call.
+BUILD_SANDBOX = r"""
+import json
+from tools.terminal_tool import terminal_tool
+r = json.loads(terminal_tool(command="true"))
+print("ok" if r.get("exit_code") == 0 else "error: " + str(r.get("error") or r)[:200])
+"""
+
+
+def sandbox_host_sh(script: str, *args: str) -> str:
+    """Run a shell script on sandbox-host; returns its last line of output."""
+    out = text(compose("exec", "-T", "sandbox-host", "sh", "-c", script, "sh", *args, check=False, timeout=600))
+    lines = out.strip().splitlines()
+    return lines[-1] if lines else "error"
+
+
+def saved_browser_profiles() -> list[str]:
+    """Profiles whose browser profile was saved by an earlier rebuild and not put back yet."""
+    out = text(compose("exec", "-T", "sandbox-host", "sh", "-c", f"ls {CARRYOVER} 2>/dev/null || true", check=False))
+    return sorted(name for name in out.split() if PROFILE_NAME_RE.match(name))
+
+
+def build_sandbox(profile: str) -> str:
+    """Have Hermes build this bot's sandbox now; "ok", or what went wrong."""
+    home = "/opt/data" if profile == "default" else f"/opt/data/profiles/{profile}"
+    built = text(compose("exec", "-T", "-u", "hermes", "-e", f"HERMES_HOME={home}", "-w", "/opt/hermes", "gateway",
+                         "/opt/hermes/.venv/bin/python", "-c", BUILD_SANDBOX, check=False, timeout=300)).strip()
+    return built.splitlines()[-1] if built else "error: no answer"
+
+
+def restore_browser_profile(profile: str, user: str) -> str:
+    built = build_sandbox(profile)
+    if built != "ok":
+        return f"not put back: its new sandbox did not start ({built})"
+    running = re.findall(r"^[0-9a-f]{12,64}$", text(sandbox_docker(
+        "ps", "-q", "--filter", f"label=hermes-profile={profile}")), re.M)
+    if not running:
+        return "not put back: its new sandbox did not start"
+    result = sandbox_host_sh(RESTORE_BROWSER, running[0], f"{CARRYOVER}/{profile}", user)
+    if result == "restored":
+        return "browser logins carried over"
+    if result == "in-use":
+        return (f"kept the browser logins it has now (it was used after the rebuild); the older saved copy is\n"
+                f"    on sandbox-host (delete it with: docker compose exec sandbox-host rm -r {CARRYOVER}/{profile})")
+    return f"not put back ({result})"
 
 
 def refresh_sandboxes(outdated: list[tuple[str, str]]) -> None:
-    say(f"moving {', '.join(sorted({bot for _, bot in outdated}))} onto the new sandbox image...")
-    removed = sandbox_docker("rm", "-f", *(cid for cid, _ in outdated))
-    if removed.returncode != 0:
-        lines = text(removed).strip().splitlines()
-        say(f"  warning: not every old sandbox was removed ({lines[-1] if lines else 'error'}); run update again")
+    """Rebuild these sandboxes on the new image, carrying each browser's logins over."""
+    if outdated:
+        say(f"moving {', '.join(sorted(bot_label(p) for _, p in outdated))} onto the new sandbox image...")
+    user = text(compose("exec", "-T", "-u", "hermes", "-w", "/opt/hermes", "gateway", "/opt/hermes/.venv/bin/python",
+                        "-c", "from bots.desktop.sandbox_host import DESKTOP_USER as u; print(u)", check=False))
+    user = (re.findall(r"^[a-z_][a-z0-9_-]*$", user, re.M) or ["pn"])[-1]
+    if outdated:  # the browsers stop writing before their profiles are copied
+        sandbox_docker("stop", "-t", "15", *(cid for cid, _ in outdated))
+    removed: set[str] = set()
+    for cid, profile in outdated:
+        saved = sandbox_host_sh(SAVE_BROWSER, cid, f"{CARRYOVER}/{profile}", user)
+        if saved not in ("saved", "none", "kept"):
+            say(f"  {bot_label(profile)}: left on the old image, its browser profile could not be saved ({saved})")
+            sandbox_docker("start", cid)
+            continue
+        gone = sandbox_docker("rm", "-f", cid)
+        if gone.returncode == 0:
+            removed.add(profile)
+        else:
+            lines = text(gone).strip().splitlines()
+            say(f"  {bot_label(profile)}: old sandbox not removed ({lines[-1] if lines else 'error'})")
     # The old images are now unused; in this daemon they are only ever old sandbox images.
     freed = re.search(r"Total reclaimed space: (\S+)", text(sandbox_docker("image", "prune", "-f")))
-    say("  each comes back on the new image at its bot's next tool call; /workspace and /root are kept,\n"
-        "  but its browser is signed out of every site"
+    existing = list_profiles()
+    saved = saved_browser_profiles()
+    # Rebuild every removed sandbox now, so each bot's Screen and browser have one to start in.
+    for profile in sorted(removed - set(saved)):
+        if profile in existing:
+            built = build_sandbox(profile)
+            say(f"  {bot_label(profile)}: " + ("rebuilt" if built == "ok" else
+                f"not rebuilt yet ({built}); its next terminal command rebuilds it"))
+    retry = False
+    for profile in saved:
+        if profile in existing:
+            result = restore_browser_profile(profile, user)
+            retry |= result.startswith("not put back")
+            say(f"  {bot_label(profile)}: {result}")
+        else:
+            say(f"  {profile}: this bot no longer exists; its saved browser profile is in {CARRYOVER}/{profile}\n"
+                f"    on sandbox-host (delete it with: docker compose exec sandbox-host rm -r {CARRYOVER}/{profile})")
+    if retry:
+        say(f"  A browser profile that was not put back is kept aside; `{CMD} update --sandboxes` tries again.")
+    if not removed:
+        return
+    say("  /workspace and /root are kept; anything left running in an old sandbox has stopped"
         + (f" (freed {freed.group(1)} of old images)" if freed and freed.group(1) != "0B" else ""))
+    # The gateway remembers each bot's Screen and browser sandbox while it runs; a restart makes
+    # it use the new ones (a removed sandbox it still remembered would fail until then).
+    say("restarting the gateway so the bots' Screens and browsers use the new sandboxes...")
+    compose("restart", "gateway")
+    wait_for_gateway()
 
 
 def cmd_update(args: argparse.Namespace) -> None:
@@ -1310,15 +1444,15 @@ def cmd_update(args: argparse.Namespace) -> None:
     cmd_apply(args)
     # Apply has just restarted the gateway, which ended any task a bot had running.
     outdated = outdated_sandboxes()
-    if not outdated:
-        say("\nEvery bot's sandbox is on the current sandbox image.")
-    elif args.sandboxes:
+    if args.sandboxes and (outdated or saved_browser_profiles()):
         say("")
         refresh_sandboxes(outdated)
+    elif not outdated:
+        say("\nEvery bot's sandbox is on the current sandbox image.")
     else:
-        bots = ", ".join(sorted({bot for _, bot in outdated}))
+        bots = ", ".join(sorted(bot_label(p) for _, p in outdated))
         say(f"\nStill on an older sandbox image: {bots}. To move them, run `{CMD} update --sandboxes`\n"
-            "(/workspace and /root are kept; their browsers' site logins and anything left running there are not).")
+            "(/workspace, /root and browser logins are kept; anything left running in those sandboxes stops).")
 
 
 def cmd_backup(_: argparse.Namespace) -> None:

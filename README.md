@@ -172,8 +172,8 @@ For the hub (Hermes's default profile) and for every member:
   container.
 - **Headed browser.** `browser.headed: true` and `bot_desktop.placement: terminal`: the bot's desktop
   screen and Chromium run *inside that same sandbox*, and Hermes refuses to fall back to the gateway.
-  Browser logins persist per bot, across restarts and updates, until that bot's sandbox is rebuilt
-  (`./family update --sandboxes`).
+  Browser logins persist per bot, across restarts and updates; `./family update --sandboxes` carries
+  them over to the rebuilt sandbox.
 - **Messaging between bots**, two ways:
   - *Bot Mode* (`message_agent`): Hermes's native bot-to-bot messaging with a roster of who does what.
     Available in each bot's permanent "Bot Chat".
@@ -268,12 +268,22 @@ new sandbox image in the same run:
 ./family update --sandboxes
 ```
 
-After the update it removes each sandbox container that runs an older image, then the old image itself.
-Each sandbox comes back on the new image at its bot's next tool call, and files under `/workspace` and
-`/root` are kept. Lost with each old sandbox: the sites its browser was signed in to (Hermes keeps the
-browser profile in the sandbox's own `/home/pn`, not in `/root`), software installed outside `/root` and
-`/workspace`, and anything the bot left running there (a server, a download). Sandboxes already on the
-new image are left alone, so after a run that rebuilt nothing, no one is signed out.
+After the update, for each sandbox that runs an older image, it:
+
+1. stops it, and saves its browser profile (the sites the bot is signed in to). Hermes keeps that profile
+   in the sandbox's own `/home/pn`, not in the kept `/root`, so a plain rebuild would sign the bot out;
+2. removes it, and the old image once no sandbox uses it;
+3. has Hermes build the bot's new sandbox right away, puts the browser profile back before the browser
+   first starts, and restarts the gateway so Screens and browsers use the new sandboxes.
+
+Files under `/workspace` and `/root` and the browser's logins are kept. Lost with each old sandbox:
+software installed outside `/root` and `/workspace`, and anything the bot left running there (a server,
+a download). Sandboxes already on the new image are left alone.
+
+The saved browser profile waits on the sandbox daemon's own volume, which neither the gateway nor any bot
+can see and backups leave out, and is deleted once it is back. If it could not be put back, it stays
+there and the next `update --sandboxes` tries again. It is never copied over a browser the bot has used
+in the new sandbox since; `update` then says so and how to delete the older copy.
 
 ## Rebuilding from nothing
 
@@ -388,7 +398,10 @@ scripted tool calls:
 - `update --sandboxes` against a simulated newer sandbox image (Docker Hub was out of reach, so its two
   pull steps were skipped): without the flag `update` named the three bots on the old image; with it
   their sandboxes (one bot made in the Webapp) were removed, the old image deleted, and each came back
-  on the new image at its next command with its `/workspace` file.
+  on the new image with its `/workspace` file. A persistent cookie set in a bot's browser (through the
+  browser's DevTools protocol; the test machine has no internet, so no real site login) was still there
+  in the rebuilt sandbox. A leftover saved profile was put back on a later run (hub included) and was
+  not copied over a browser used since.
 
 Not tested: a real model provider; the dashboard and Webapp UIs in an actual browser (only their HTTP and
 WebSocket endpoints); watching a screen through the admin Webapp; `update` pulling real new images (`backup` and `restore` were run); messaging
