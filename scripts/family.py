@@ -944,7 +944,8 @@ for name, home in homes.items():
         for line in open(os.path.join(home, ".env"), encoding="utf-8"):
             k, sep, v = line.strip().removeprefix("export ").partition("=")
             if sep and k.strip() in ("SIGNAL_ACCOUNT", "SIGNAL_HTTP_URL", "SIGNAL_ALLOWED_USERS",
-                                     "SIGNAL_ALLOW_ALL_USERS"):
+                                     "SIGNAL_ALLOW_ALL_USERS", "SIGNAL_GROUP_ALLOWED_USERS",
+                                     "SIGNAL_HOME_CHANNEL"):
                 vals[k.strip()] = v.strip().strip("'\"")
     except OSError:
         pass
@@ -1136,6 +1137,47 @@ def cmd_signal_status(_: argparse.Namespace) -> None:
     for old in last_json(gateway_python(FIND_OLD_STORES, user="0"), []):
         say(f"Not moved yet: a signal-cli store in {old['profile']}'s sandbox "
             f"({', '.join(map(masked, old['numbers'])) or 'no account'}). Move it with `{CMD} signal import`.")
+
+
+def cmd_signal_groups(args: argparse.Namespace) -> None:
+    """The Signal groups each bot's account is in, with the IDs its Signal settings take."""
+    only = None if args.profile is None else ("default" if args.profile == "hub" else args.profile)
+    if only is not None and only not in list_profiles():
+        die(f"no profile named {args.profile}")
+    bots = {n: v for n, v in signal_profiles().items() if v.get("SIGNAL_ACCOUNT") and only in (None, n)}
+    if not bots:
+        die(f"{args.profile} has no Signal account; link one with `{CMD} signal link {args.profile}`" if only
+            else f"no bot uses Signal yet; link an account with `{CMD} signal link <profile>`")
+    if not signal_enabled(read_env()):
+        die(f"the signal service is off; `{CMD} signal status` says how to turn it on")
+    for name, vals in bots.items():
+        account = vals["SIGNAL_ACCOUNT"]
+        allowed = {g.strip() for g in vals.get("SIGNAL_GROUP_ALLOWED_USERS", "").split(",") if g.strip()}
+        home = vals.get("SIGNAL_HOME_CHANNEL", "")
+        say(f"\n{bot_label(name)} ({masked(account)})" + (": answers in every group (*)" if "*" in allowed else ""))
+        answer = signal_rpc("listGroups", {"account": account}, timeout=30)
+        if "error" in answer:
+            say(f"  the signal service did not list its groups ({answer['error'].get('message')}); "
+                f"see `{CMD} signal status`")
+            continue
+        groups = sorted(answer.get("result") or [], key=lambda g: (g.get("name") or "").lower())
+        if not groups:
+            say("  in no groups yet: add this number to a group in the Signal app, send a message there,\n"
+                "  then run this again")
+        for group in groups:
+            gid = group.get("id", "")
+            marks = [m for m, on in (("answers here", "*" in allowed or gid in allowed),
+                                     ("home channel", home == f"group:{gid}"),
+                                     ("not a member any more", group.get("isMember") is False),
+                                     ("blocked", bool(group.get("isBlocked")))) if on]
+            say(f"  {group.get('name') or '(no name)'}" + (f"  [{', '.join(marks)}]" if marks else ""))
+            say(f"    {gid}")
+        missing = allowed - {"*"} - {g.get("id") for g in groups}
+        if missing and groups:
+            say(f"  allowed, but not a group this account is in: {', '.join(sorted(missing))}")
+    say("\nTo let a bot answer in a group: in the Webapp, open that bot's Settings > Messaging > Signal and add\n"
+        "the ID under \"Allowed group IDs\" (one entry per group, or * for every group); for its Routines to post\n"
+        "there, set \"Home channel\" to group:<ID>. Then: docker compose restart gateway")
 
 
 def cmd_signal_link(args: argparse.Namespace) -> None:
@@ -1536,6 +1578,9 @@ def main() -> None:
     signal = sub.add_parser("signal", help="Hermes's Signal channel (README, \"Signal\")")
     sig = signal.add_subparsers(dest="signal_command", required=True)
     sig.add_parser("status").set_defaults(fn=cmd_signal_status)
+    groups = sig.add_parser("groups", help="list the Signal groups each bot is in, with their IDs")
+    groups.add_argument("profile", nargs="?", help="only this bot (default: every bot with a Signal account)")
+    groups.set_defaults(fn=cmd_signal_groups)
     link = sig.add_parser("link", help="link a Signal account to a profile with a QR code")
     link.add_argument("profile", help="the profile (bot) that answers on this account, e.g. hub")
     link.add_argument("--name", default="Hermes", help="the device name the phone shows (default: Hermes)")

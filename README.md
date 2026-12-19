@@ -157,6 +157,7 @@ home-network or VPN address, never a public one.
 | Chat with a bot from a terminal | `docker compose exec gateway hermes -p wife chat` |
 | Connect a bot to Signal | `./family signal link wife` (or `import`, see [Signal](#signal)) |
 | See which bots use Signal | `./family signal status` |
+| See a bot's Signal groups and their IDs | `./family signal groups` |
 | Connect a bot to Telegram, Discord, ... | `docker compose exec gateway hermes -p wife gateway setup` |
 | Remove a member's login | delete their block, then `apply` (their profile and data are kept) |
 | Delete a member's data too | `docker compose exec gateway hermes profile delete wife` |
@@ -222,6 +223,13 @@ accounts in its own volume. One daemon serves any number of accounts, one per bo
   the bot has no list yet: on a phone you also use yourself, the bot answers only your Note to Self, never
   your contacts. Add other numbers (comma-separated) in the Webapp under Settings > Messaging. A linked
   device receives *everything* sent to that number, so a separate number just for the bot is cleaner.
+- **Groups.** A bot ignores Signal groups until you allow them. `./family signal groups` (or
+  `./family signal groups wife`) lists the groups each bot's account is in, with their IDs, and marks the
+  ones it answers in and its home channel. For a new group, add the bot's number to it in the Signal app
+  and send a message there first. To allow one, add its ID under "Allowed group IDs" in the bot's
+  Settings > Messaging > Signal (`*` allows every group; "Require mention in groups?" makes it answer only
+  when @mentioned); for its Routines to post there, set "Home channel" to `group:<ID>`. Then run
+  `docker compose restart gateway`.
 - **`apply`** points every bot that has a Signal account at the service, replacing an old address.
 - **Restarts lose nothing.** The daemon only fetches messages while the gateway is listening
   (`--receive-mode on-connection`), so messages wait on Signal's servers while `apply` restarts it.
@@ -402,6 +410,9 @@ scripted tool calls:
   browser's DevTools protocol; the test machine has no internet, so no real site login) was still there
   in the rebuilt sandbox. A leftover saved profile was put back on a later run (hub included) and was
   not copied over a browser used since.
+- `signal groups` against a stand-in for signal-cli's JSON-RPC (its field names checked in signal-cli
+  0.14.11's code): an allowed group, the home channel, a group the account left, `*`, an allowed ID that
+  is no longer one of the account's groups, and a bot whose number the service does not hold.
 
 Not tested: a real model provider; the dashboard and Webapp UIs in an actual browser (only their HTTP and
 WebSocket endpoints); watching a screen through the admin Webapp; `update` pulling real new images (`backup` and `restore` were run); messaging
