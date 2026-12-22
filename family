@@ -28,8 +28,18 @@ tty=""
 # Run as you, so .env, family.toml and backups stay owned by you; the extra
 # group is the one that may use the Docker socket.
 sock_gid="$(stat -c %g "$sock" 2>/dev/null || stat -f %g "$sock")"
+# A backup to restore can be in another folder.
+backup=""
+if [ "${1:-}" = restore ]; then
+	for file; do
+		[ -f "$file" ] && backup="$(cd "$(dirname "$file")" && pwd)"
+	done
+	case "$backup/" in "$PWD"/*) backup="" ;; esac
+fi
+# Folders keep their own names in there, because Docker is told about them.
 exec docker run --rm -i $tty \
 	--user "$(id -u):$(id -g)" --group-add "$sock_gid" \
 	-e FAMILY_CMD \
-	-v "$PWD:/work" -v "$sock:/var/run/docker.sock" \
+	-v "$PWD:$PWD" -w "$PWD" ${backup:+-v "$backup:$backup:ro"} \
+	-v "$sock:/var/run/docker.sock" \
 	hermes-family/tools "$@"

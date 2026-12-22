@@ -1,0 +1,25 @@
+# Keeps all data in one folder of this machine (DATA_DIR in .env) instead of in Docker's own
+# storage. `./family restore` turns it on when it sets up a new machine; COMPOSE_FILE in .env
+# lists it. Don't add it to a stack that already has data: its volumes would start empty.
+#
+# The folder has to be on a Linux disk (ext4, xfs, btrfs, ...), not a network share or a USB
+# drive formatted for Windows. The other two volumes only hold sockets.
+volumes:
+  hermes-data:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${DATA_DIR:?set by ./family restore}/hermes-data"}
+  sandbox-images:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${DATA_DIR:?set by ./family restore}/sandbox-images"}
+  family-config:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${DATA_DIR:?set by ./family restore}/family-config"}
+  door-state:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${DATA_DIR:?set by ./family restore}/door-state"}
+  family-prefs:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${DATA_DIR:?set by ./family restore}/family-prefs"}
+  signal-data:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${DATA_DIR:?set by ./family restore}/signal-data"}

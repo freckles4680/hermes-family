@@ -19,12 +19,17 @@
 #                  Hermes's Signal channel, on the gateway's loopback only.
 #
 # Nothing here mounts a host directory or the host's Docker socket; all state
-# lives in the named volumes at the bottom. See README.md.
+# lives in the named volumes at the bottom. See README.md. Two optional files
+# next to this one change that or hold parts back, listed in COMPOSE_FILE in .env:
+# compose.data-dir.yaml (the volumes live in one folder you choose) and
+# compose.hold.yaml (a copy that must not use Signal or run Routines yet).
 
 name: hermes-family
 
 x-hermes: &hermes
-  image: nousresearch/hermes-agent:${HERMES_TAG:-latest}
+  # HERMES_DIGEST is set by `./family restore`, so a restored stack runs the Hermes version its
+  # backup came from; `./family update` clears it.
+  image: nousresearch/hermes-agent:${HERMES_TAG:-latest}${HERMES_DIGEST:-}
   restart: unless-stopped
   environment: &hermes-env
     HERMES_UID: "10000"
@@ -165,6 +170,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     read_only: true
+    environment:
+      STACK_ID: ${STACK_ID:-}       # tells this copy of the stack from another one (`./family check`)
     volumes:
       - family-config:/etc/family:ro
       - family-prefs:/var/lib/family-prefs   # each member's own Webapp preferences
@@ -230,12 +237,31 @@ services:
         limits:
           memory: ${SIGNAL_MEMORY:-1g}
 
+  # Not part of the running stack: `./family backup`, `restore` and `go-live` start it for a
+  # moment to read or replace the data. It has every data volume and no network.
+  data-tools:
+    <<: *hermes
+    profiles: [data-tools]
+    restart: "no"
+    init: true
+    entrypoint: ["sleep", "infinity"]
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - hermes-data:/opt/data
+      - signal-data:/data/signal
+      - family-prefs:/data/prefs
+
 configs:
-  hermes-managed:
+  hermes-managed:   # compose.hold.yaml repeats these locks: change them in both files
     content: |
       # Locked for every profile (Hermes managed scope). See README, security model.
       terminal:
         backend: docker
+        # Otherwise Hermes deletes a sandbox that was off for ten minutes, browser logins included.
+        docker_orphan_reaper: false
       bot_desktop:
         placement: terminal
   family-dashboards:

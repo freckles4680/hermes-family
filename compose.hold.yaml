@@ -1,0 +1,351 @@
+# A copy of the stack that is not live: a backup restored on another machine, or the machine a final backup
+# was taken from. The same accounts and Routines may be running on the other machine, so here everything stays
+# off that acts by itself: Signal and the other messaging apps, Routines, chat timers, the kanban dispatcher
+# and messages that were still waiting for a bot. Sign-ins that were made in a browser are set aside, because
+# using one in two places can end it for both. Chatting in the Webapp works.
+#
+# `./family restore` and `backup --final` add this file to COMPOSE_FILE in .env, `./family go-live` takes it out.
+
+services:
+  signal:
+    deploy:
+      replicas: 0
+  door-auth:
+    environment:
+      ON_HOLD: "1"                                  # the sign-in page says so
+  gateway:
+    configs:
+      - source: family-hold
+        target: /etc/cont-init.d/03-family-hold     # runs as root each time, before Hermes starts
+        mode: 0755
+      - source: no-messaging-keys
+        target: /etc/hermes/.env
+        mode: 0444
+  data-tools:
+    configs:
+      - source: family-hold
+        target: /usr/local/bin/family-hold
+        mode: 0755
+
+configs:
+  hermes-managed:
+    content: |
+      # The locks from compose.yaml, and every messaging app off, under each name a profile's settings can use.
+      terminal:
+        backend: docker
+        docker_orphan_reaper: false
+      bot_desktop:
+        placement: terminal
+      kanban:
+        dispatch_in_gateway: false
+        notify_in_gateway: false
+      cron:
+        provider: ""                                # a shared scheduler would mix up the two machines
+      platforms:
+        <<:
+          - &apps
+            {telegram: &off {enabled: false}, discord: *off, slack: *off, signal: *off, whatsapp: *off,
+             whatsapp_cloud: *off, matrix: *off, mattermost: *off, email: *off, sms: *off, bluebubbles: *off,
+             webhook: *off, msgraph_webhook: *off, relay: *off, buzz: *off, google_chat: *off, irc: *off,
+             line: *off, ntfy: *off, photon: *off, raft: *off, simplex: *off, teams: *off, homeassistant: *off,
+             dingtalk: *off, feishu: *off, wecom: *off, wecom_callback: *off, weixin: *off, qqbot: *off,
+             yuanbao: *off}
+          - {telegram-platform: *off, discord-platform: *off, slack-platform: *off, signal-platform: *off,
+             whatsapp-platform: *off, whatsapp_cloud-platform: *off, matrix-platform: *off,
+             mattermost-platform: *off, email-platform: *off, sms-platform: *off, bluebubbles-platform: *off,
+             webhook-platform: *off, msgraph_webhook-platform: *off, relay-platform: *off, buzz-platform: *off,
+             google_chat-platform: *off, irc-platform: *off, line-platform: *off, ntfy-platform: *off,
+             photon-platform: *off, raft-platform: *off, simplex-platform: *off, teams-platform: *off,
+             homeassistant-platform: *off, dingtalk-platform: *off, feishu-platform: *off, wecom-platform: *off,
+             wecom_callback-platform: *off, weixin-platform: *off, qqbot-platform: *off, yuanbao-platform: *off}
+      <<: *apps
+  # Hermes ignores the settings above for a profile whose own config.yaml it can't read. These win over that
+  # profile's .env, and without its credentials no messaging app starts.
+  no-messaging-keys:
+    content: |
+      BLUEBUBBLES_PASSWORD=
+      BLUEBUBBLES_SERVER_URL=
+      BUZZ_PRIVATE_KEY=
+      BUZZ_RELAY_URL=
+      DINGTALK_CLIENT_ID=
+      DINGTALK_CLIENT_SECRET=
+      DISCORD_BOT_TOKEN=
+      EMAIL_ADDRESS=
+      EMAIL_IMAP_HOST=
+      EMAIL_PASSWORD=
+      EMAIL_SMTP_HOST=
+      FEISHU_APP_ID=
+      FEISHU_APP_SECRET=
+      GATEWAY_RELAY_URL=
+      GOOGLE_CHAT_PROJECT_ID=
+      GOOGLE_CHAT_SERVICE_ACCOUNT_JSON=
+      GOOGLE_CHAT_SUBSCRIPTION_NAME=
+      HASS_TOKEN=
+      IRC_CHANNEL=
+      IRC_SERVER=
+      LINE_CHANNEL_ACCESS_TOKEN=
+      LINE_CHANNEL_SECRET=
+      MATRIX_ACCESS_TOKEN=
+      MATRIX_HOMESERVER=
+      MATTERMOST_TOKEN=
+      MATTERMOST_URL=
+      MSGRAPH_WEBHOOK_ENABLED=
+      NTFY_TOPIC=
+      PHOTON_PROJECT_ID=
+      PHOTON_PROJECT_SECRET=
+      QQ_APP_ID=
+      QQ_CLIENT_SECRET=
+      RAFT_PROFILE=
+      SIGNAL_ACCOUNT=
+      SIGNAL_HTTP_URL=
+      SIMPLEX_WS_URL=
+      SLACK_APP_TOKEN=
+      SLACK_BOT_TOKEN=
+      TEAMS_CLIENT_ID=
+      TEAMS_CLIENT_SECRET=
+      TEAMS_TENANT_ID=
+      TELEGRAM_BOT_TOKEN=
+      TWILIO_ACCOUNT_SID=
+      TWILIO_AUTH_TOKEN=
+      TWILIO_PHONE_NUMBER=
+      WEBHOOK_ENABLED=
+      WECOM_BOT_ID=
+      WECOM_CALLBACK_CORP_ID=
+      WECOM_CALLBACK_CORP_SECRET=
+      WECOM_SECRET=
+      WEIXIN_ACCOUNT_ID=
+      WEIXIN_TOKEN=
+      WHATSAPP_CLOUD_ACCESS_TOKEN=
+      WHATSAPP_CLOUD_PHONE_NUMBER_ID=
+      WHATSAPP_ENABLED=
+      YUANBAO_APP_ID=
+      YUANBAO_APP_KEY=
+      YUANBAO_APP_SECRET=
+  family-hold:
+    content: |
+      #!/opt/hermes/.venv/bin/python
+      # Pauses whatever Hermes would start by itself, in every profile, and sets web sign-ins aside. `family-hold
+      # resume` undoes exactly that. What was due or waiting meanwhile then runs once, late, or with `--skip-missed`
+      # not at all.
+      import contextlib, glob, json, os, re, shutil, sqlite3, subprocess, sys, time
+      from datetime import datetime
+
+      WHY = "this copy is not live yet; ./family go-live resumes it"
+      RESUME, SKIP_MISSED = "resume" in sys.argv, "--skip-missed" in sys.argv
+      # What Hermes takes up again when it starts: messages that wait in a chat for the bot to finish something else,
+      # and jobs in the background that did not finish or were not reported yet.
+      WAITING = {"session_admissions": "status = 'queued'",
+                 "async_delegations": "state = 'running' or delivery_state = 'pending'"}
+      # Sign-ins that were made in a browser, for a model or an MCP server (NAME.json with the tokens, and more files
+      # with the same NAME). Their refresh tokens work once, and Hermes renews them by itself: when two machines use
+      # the same one, the provider can end it for both.
+      SIGN_INS = ("auth.json", ".anthropic_oauth.json", "honcho.json", "shared/nous_auth.json", "mcp-tokens/*")
+      SIGN_IN = re.compile(r'"refresh_?token"\s*:\s*"[^"]', re.I)
+      os.environ["HERMES_HOME"] = "/opt/data"
+
+
+      def main():
+          """As root: do the work as Hermes's own user. At boot nothing else starts until that has worked: better no
+          Hermes than one that runs the same things in two places."""
+          while True:
+              done = subprocess.run([sys.executable, __file__, *sys.argv[1:]], stdout=subprocess.PIPE, text=True,
+                                    user="hermes", group="hermes", extra_groups=[], umask=0o077)
+              print(done.stdout.strip(), flush=True)
+              if done.returncode == 0 or not os.path.basename(__file__).startswith("03-"):
+                  sys.exit(done.returncode)
+              print("[family-hold] Hermes stays off: not everything could be paused (see above)", flush=True)
+              time.sleep(30)
+
+
+      def every_profile():
+          from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+          homes = ["/opt/data", *sorted(p for p in glob.glob("/opt/data/profiles/*") if os.path.isdir(p))]
+          results = {}
+          for home in homes:
+              token = set_hermes_home_override(home)   # as the gateway does it
+              try:
+                  result = resume(home) if RESUME else pause(home)
+              except Exception as e:
+                  result = {"error": f"{type(e).__name__}: {e}"}
+              finally:
+                  reset_hermes_home_override(token)
+              results["default" if home == "/opt/data" else os.path.basename(home)] = result
+          print(json.dumps(results))
+          sys.exit(any("error" in r for r in results.values()))
+
+
+      def read(path):
+          try:
+              with open(path, encoding="utf-8-sig") as f:
+                  return f.read()
+          except (OSError, ValueError):
+              return ""
+
+
+      def write(path, content):
+          with open(path + ".new", "w", encoding="utf-8") as f:
+              json.dump(content, f)
+              f.flush()
+              os.fsync(f.fileno())
+          os.replace(path + ".new", path)
+
+
+      def noted(home):
+          """What this has paused or set aside; a Routine carries its own reason."""
+          return {"loops": [], "heartbeats": [], **json.loads(read(home + "/family-hold/notes.json") or "{}")}
+
+
+      def active():
+          from cron.jobs import load_jobs
+          from hermes_cli import heartbeat, loops
+          db = heartbeat._get_session_db()
+          rows = db.state_meta.list_prefix(heartbeat._META_PREFIX) if db else []
+          return ([j for j in load_jobs() if j.get("enabled", True) and j.get("state") not in ("paused", "completed")],
+                  [sid for sid, _ in loops.list_active_loops()],
+                  [r.key[len(heartbeat._META_PREFIX):] for r in rows
+                   if r.value and heartbeat.HeartbeatState.from_json(r.value).status == "active"])
+
+
+      @contextlib.contextmanager
+      def chats(home):
+          """The profile's database, in one transaction. Gives the tables of WAITING that it has."""
+          if not os.path.exists(home + "/state.db"):
+              yield None, {}
+              return
+          with contextlib.closing(sqlite3.connect(home + "/state.db", timeout=60)) as db, db:
+              db.execute("begin immediate")
+              has = lambda table: [row[1] for row in db.execute(f"pragma table_info({table})")]
+              yield db, {t: ", ".join(has("family_hold_" + t) or has(t)) for t in WAITING if has(t)}
+
+
+      def waiting_aside(home):
+          """Into tables of our own, where Hermes doesn't look for work."""
+          count = 0
+          with chats(home) as (db, tables):
+              for table, columns in tables.items():
+                  if db.execute(f"select 1 from {table} where {WAITING[table]} limit 1").fetchone():
+                      db.execute(f"create table if not exists family_hold_{table} as select * from {table} where 0")
+                      db.execute(f"insert into family_hold_{table} ({columns}) select {columns} from {table} where {WAITING[table]}")
+                      count += db.execute(f"delete from {table} where {WAITING[table]}").rowcount
+          return count
+
+
+      def waiting_back(home):
+          """How many messages were waiting."""
+          count = 0
+          with chats(home) as (db, tables):
+              for table, columns in tables.items():
+                  ours, messages = "family_hold_" + table, table == "session_admissions"
+                  if not db.execute("select 1 from sqlite_master where name = ?", (ours,)).fetchone():
+                      continue
+                  # A chat that was deleted meanwhile takes its messages along.
+                  known = " where target_session_id in (select id from sessions)" if messages else ""
+                  if messages:
+                      count = db.execute(f"select count(*) from {ours}{known}").fetchone()[0]
+                  if not SKIP_MISSED:
+                      db.execute(f"insert or ignore into {table} ({columns}) select {columns} from {ours}{known}")
+                  db.execute(f"drop table {ours}")
+          return count
+
+
+      def sign_ins_aside(home):
+          for path in [p for pattern in SIGN_INS for p in glob.glob(f"{home}/{pattern}")]:
+              name = os.path.relpath(path, home)
+              if os.path.isfile(path) and (name.startswith("mcp-tokens/") or SIGN_IN.search(read(path))):
+                  os.makedirs(os.path.dirname(f"{home}/family-hold/{name}"), 0o700, exist_ok=True)
+                  os.replace(path, f"{home}/family-hold/{name}")
+
+
+      def set_aside(home):
+          kept = home + "/family-hold"
+          return [name for folder, _, files in os.walk(kept) for f in files
+                  if (name := os.path.relpath(f"{folder}/{f}", kept)) != "notes.json" and not name.endswith(".new")]
+
+
+      def sign_ins_back(home):
+          """How many files. Where someone signed in again on this copy meanwhile, that is the newer sign-in, and it stays."""
+          server = lambda name: os.path.basename(name).partition(".")[0]
+          names, count = set_aside(home), 0
+          again = {server(name) for name in names if name.startswith("mcp-tokens/")
+                   and os.path.exists(f"{home}/mcp-tokens/{server(name)}.json")}
+          for name in names:
+              ours, target = f"{home}/family-hold/{name}", f"{home}/{name}"
+              if name.startswith("mcp-tokens/") and server(name) in again:
+                  continue
+              if name == "auth.json" and (now := read(target)):       # every provider has its own part in this file
+                  now, before = json.loads(now), json.loads(read(ours))
+                  both = {**now, **before}
+                  for part in ("providers", "credential_pool"):
+                      new = now.get(part) or {}
+                      both[part] = {**new, **(before.get(part) or {}),
+                                    **{k: v for k, v in new.items() if SIGN_IN.search(json.dumps(v))}}
+                  write(ours, both)
+              elif not name.startswith("mcp-tokens/") and SIGN_IN.search(read(target)):
+                  continue
+              os.makedirs(os.path.dirname(target), 0o700, exist_ok=True)
+              os.replace(ours, target)
+              count += 1
+          return count
+
+
+      def pause(home):
+          from cron.jobs import pause_job
+          from hermes_cli import heartbeat, loops
+          routines, looping, beating = active()
+          os.makedirs(home + "/family-hold", 0o700, exist_ok=True)
+          notes = noted(home)
+          if "sign_ins" not in notes:                            # only once: a later sign-in belongs to this copy alone
+              sign_ins_aside(home)
+              notes["sign_ins"] = "set aside"
+          notes["loops"] = sorted({*notes["loops"], *looping})
+          notes["heartbeats"] = sorted({*notes["heartbeats"], *beating})
+          write(home + "/family-hold/notes.json", notes)
+          waiting = waiting_aside(home)
+          for job in routines:
+              pause_job(job["id"], WHY)
+          for sid in looping:
+              loops.LoopManager(sid).pause(WHY)
+          for sid in beating:
+              heartbeat.HeartbeatManager(sid).pause()
+          if any(active()):
+              raise RuntimeError("something is still active after pausing it")
+          return {"paused": len(routines) + len(looping) + len(beating), "waiting": waiting,
+                  "sign_ins": len(set_aside(home))}
+
+
+      def resume(home):
+          from cron.jobs import load_jobs, pause_job, resume_job, update_job
+          from hermes_cli import heartbeat, loops
+          out = {"resumed": 0, "late": [], "skipped": [], "over": [], "messages": waiting_back(home)}
+          for job in [j for j in load_jobs() if j.get("paused_reason") == WHY]:
+              due = job.get("next_run_at")
+              passed = bool(due) and datetime.fromisoformat(due).astimezone() <= datetime.now().astimezone()
+              if passed and SKIP_MISSED:
+                  update_job(job["id"], {"next_run_at": None})   # resume_job then takes the next one from now on
+              try:
+                  resume_job(job["id"])
+              except ValueError:                                 # a one-time reminder, too late for a plain resume
+                  if SKIP_MISSED:
+                      pause_job(job["id"], "its time passed while this copy was on hold")
+                      out["over"].append([job["name"], due])
+                      continue
+                  update_job(job["id"], {"enabled": True, "state": "scheduled", "paused_at": None, "paused_reason": None,
+                                         "catch_up": True})      # runs when Hermes looks next, however late that is
+              out["resumed"] += 1
+              if passed:
+                  out["skipped" if SKIP_MISSED else "late"].append([job["name"], due])
+              elif due:
+                  update_job(job["id"], {"next_run_at": due})    # an interval keeps its rhythm
+          notes = noted(home)
+          for sid in notes["loops"]:
+              out["resumed"] += bool(loops.LoopManager(sid).resume())
+          for sid in notes["heartbeats"]:
+              out["resumed"] += bool(heartbeat.HeartbeatManager(sid).resume())
+          if notes.pop("sign_ins", None):                        # should this be cut off, the next pause sets them aside again
+              write(home + "/family-hold/notes.json", notes)
+          out["sign_ins"] = sign_ins_back(home)
+          shutil.rmtree(home + "/family-hold", ignore_errors=True)
+          return out
+
+
+      main() if os.geteuid() == 0 else every_profile()

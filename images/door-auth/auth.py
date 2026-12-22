@@ -28,6 +28,8 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 USERS_FILE = os.environ.get("USERS_FILE", "/etc/family/users.json")
 PREFS_DIR = os.environ.get("PREFS_DIR", "/var/lib/family-prefs")
+STACK_ID = os.environ.get("STACK_ID", "")   # tells this family's stack from a copy on another machine
+ON_HOLD = bool(os.environ.get("ON_HOLD"))   # a copy that is not live (compose.hold.yaml)
 LISTEN = ("127.0.0.1", int(os.environ.get("AUTH_PORT", "9100")))
 COOKIE = "family_session"
 MAX_FAILURES, LOCK_SECONDS = 8, 300      # per login name, then a pause
@@ -190,11 +192,12 @@ label{display:grid;gap:.3rem;font-size:.9rem}
 input{font:inherit;padding:.7rem .8rem;border-radius:.6rem;border:1px solid #555;background:#1c1c1c;color:inherit}
 button{font:inherit;padding:.75rem;border:0;border-radius:.6rem;background:#4a6cf7;color:#fff;font-weight:600}
 p{margin:0;color:#f88;font-size:.9rem;min-height:1.2em}
-@media (prefers-color-scheme:light){body{background:#f6f6f6;color:#111}input{background:#fff;border-color:#bbb}}
+.hold{color:inherit;background:#5a430c;border-radius:.6rem;padding:.7rem .8rem;line-height:1.4}
+@media (prefers-color-scheme:light){body{background:#f6f6f6;color:#111}input{background:#fff;border-color:#bbb}.hold{background:#ffe9b0}}
 </style></head><body>
 <form method="post" action="/_family/login">
 <h1>Sign in</h1>
-<p role="alert">%(error)s</p>
+%(notice)s<p role="alert">%(error)s</p>
 <label>Name<input name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus value="%(username)s"></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 <input type="hidden" name="next" value="%(next)s">
@@ -203,6 +206,10 @@ p{margin:0;color:#f88;font-size:.9rem;min-height:1.2em}
 </form>
 <script>document.getElementById("secure").value = location.protocol === "https:" ? "1" : "";</script>
 </body></html>"""
+
+
+HOLD_NOTICE = """<p class="hold">This copy of Hermes is not live yet. Anything you write here may be deleted.</p>
+"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -225,6 +232,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def page(self, status: int, error: str = "", username: str = "", target: str = "/"):
         self.reply(status, PAGE % {"error": html.escape(error), "username": html.escape(username, quote=True),
+                                   "notice": HOLD_NOTICE if ON_HOLD else "",
                                    "next": html.escape(target, quote=True)}, content_type="text/html; charset=utf-8")
 
     def prefs(self, method: str):
@@ -271,6 +279,8 @@ class Handler(BaseHTTPRequestHandler):
             if session_user(cfg, self.headers.get("Cookie")):
                 return self.reply(303, headers={"Location": target})
             return self.page(200, target=target)
+        if url.path == "/_family/id" and STACK_ID:
+            return self.reply(200, STACK_ID)
         if url.path == "/_family/logout":
             return self.reply(303, headers={"Location": "/_family/login",
                                             "Set-Cookie": f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"})

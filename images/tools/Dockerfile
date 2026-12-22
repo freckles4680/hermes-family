@@ -7,6 +7,8 @@ FROM docker:${DOCKER_CLI_TAG} AS docker
 FROM python:3.13-alpine
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
-ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1
+# Not /tmp: a backup to restore can lie there, and the launcher then mounts this machine's /tmp, read-only.
+RUN mkdir -m 1777 /scratch
+ENV HOME=/scratch TMPDIR=/scratch PYTHONDONTWRITEBYTECODE=1
 WORKDIR /work
 ENTRYPOINT ["python3", "scripts/family.py"]

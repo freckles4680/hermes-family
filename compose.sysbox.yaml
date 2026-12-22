@@ -1,10 +1,12 @@
 # Optional and UNTESTED: run the sandbox daemon without `privileged`, using the
 # Sysbox runtime (https://github.com/nestybox/sysbox), Linux hosts only.
 #
-#   docker compose -f compose.yaml -f compose.sysbox.yaml up -d
+# Add this file to the COMPOSE_FILE line in .env, then run `./family apply`. No such line yet?
 #
-# Add `COMPOSE_FILE=compose.yaml:compose.sysbox.yaml` to .env (use `;` instead
-# of `:` on Windows) so scripts/family.py uses it too.
+#   COMPOSE_FILE=compose.yaml:compose.sysbox.yaml
+#
+# On a machine set up by `./family restore` the line is there already, with commas. Don't use `docker compose -f`
+# there: it leaves out the other files on that line, which say where the data is and keep a trial copy quiet.
 services:
   sandbox-host:
     privileged: false

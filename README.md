@@ -149,11 +149,13 @@ home-network or VPN address, never a public one.
 | Add a member | `./family init`, then `./family apply` |
 | Change a member or the sandbox limits | edit `family.toml`, then `./family apply` |
 | See what is running | `./family status` |
+| Check every moving part | `./family check` (see [The checklist](#the-checklist)) |
 | Re-pin the model context window (after switching models) | `./family context` |
 | Update Hermes | `./family update` |
 | Update Hermes and every bot's sandbox | `./family update --sandboxes` |
 | Back up everything | `./family backup` |
 | Restore a backup | `./family restore backups/<file>` |
+| Move to another machine | see [Moving to another machine](#moving-to-another-machine) |
 | Chat with a bot from a terminal | `docker compose exec gateway hermes -p wife chat` |
 | Connect a bot to Signal | `./family signal link wife` (or `import`, see [Signal](#signal)) |
 | See which bots use Signal | `./family signal status` |
@@ -278,52 +280,159 @@ new sandbox image in the same run:
 
 After the update, for each sandbox that runs an older image, it:
 
-1. stops it, and saves its browser profile (the sites the bot is signed in to). Hermes keeps that profile
-   in the sandbox's own `/home/pn`, not in the kept `/root`, so a plain rebuild would sign the bot out;
+1. stops it, and saves its browser profile (the sites the bot is signed in to) and its downloads. Hermes
+   keeps both in the sandbox's own `/home/pn`, not in the kept `/root`, so a plain rebuild would lose them;
 2. removes it, and the old image once no sandbox uses it;
-3. has Hermes build the bot's new sandbox right away, puts the browser profile back before the browser
-   first starts, and restarts the gateway so Screens and browsers use the new sandboxes.
+3. has Hermes build the bot's new sandbox right away, puts the browser profile and the downloads back before
+   the browser first starts, and restarts the gateway so Screens and browsers use the new sandboxes.
 
-Files under `/workspace` and `/root` and the browser's logins are kept. Lost with each old sandbox:
-software installed outside `/root` and `/workspace`, and anything the bot left running there (a server,
-a download). Sandboxes already on the new image are left alone.
+Kept: everything under `/workspace` and `/root`, the browser's logins, and its downloads (everything in
+`/home/pn` except hidden files). Lost with each old sandbox: software installed anywhere else, and anything
+the bot left running there (a server, a download). Sandboxes already on the new image are left alone.
 
-The saved browser profile waits on the sandbox daemon's own volume, which neither the gateway nor any bot
-can see and backups leave out, and is deleted once it is back. If it could not be put back, it stays
-there and the next `update --sandboxes` tries again. It is never copied over a browser the bot has used
-in the new sandbox since; `update` then says so and how to delete the older copy.
+What is saved waits on the sandbox daemon's own volume, which neither the gateway nor any bot can see, and is
+deleted once it is back. If it could not be put back, it stays there and the next `update --sandboxes` tries
+again. It is never copied over a file, or over a browser the bot has used in the new sandbox since; `update`
+then says so and how to delete the older copy.
 
-## Rebuilding from nothing
+After a [restore](#backups) the stack runs the Hermes version the backup is from. `update` moves on from it.
 
-Three things rebuild the whole deployment on any machine: this repository (with your `family.toml`), your
-`.env`, and a backup file.
+## Moving to another machine
+
+On the new machine (Linux, with Docker, its Compose plugin and git):
 
 ```bash
-./family restore backups/<file>
+bash <(curl -fsSL https://raw.githubusercontent.com/freckles4680/hermes-family/main/move.sh)
 ```
 
+It asks which backup and which directory, gets the code, brings everything back and ends with
+[the checklist](#the-checklist). The backup can be a file on this machine, or one it fetches from the old
+machine over SSH. The copy starts **on hold**: Signal, every other messaging app, Routines and chat timers
+stay off, because the old machine may still be running them, and messages that still waited for a bot are not
+answered yet. Chatting in the Webapp works.
+
+A move goes in two rounds, so you can look at the result before anyone notices:
+
+1. **On the old machine**, get this version. Don't run `apply` or `update` there; the backup needs neither.
+
+   ```bash
+   git stash && git pull && git stash pop
+   ```
+
+2. **Try it.** Run the one line on the new machine, choose the old machine over SSH, then `t`: a new backup.
+   Hermes on the old machine is off for about a minute and then carries on. Look around in the copy;
+   what you write there is replaced in the next step.
+3. **Move.** Run the same line again, with the same directory, and choose `f`: the final backup. From then
+   on the old machine stays off, also after a reboot.
+4. **Go live** on the new machine, in the directory you chose. This first makes sure that nothing answers on
+   the old one any more, then turns Signal and Routines on. A Routine or reminder that was due during the move
+   runs now, late, and a message that still waited for a bot is answered.
+
+   ```bash
+   ./family go-live
+   ```
+
+5. **Move the https address**, if you have one. The checklist prints the commands for your address.
+
+**Going back**: `./family backup --final` on the new machine, which also keeps it off from then on, then
+`./family go-live` in the old folder. To take along what was said on the new machine, restore that file on the
+old one before you go live there. Routines the new machine has run are not run again. If you had moved the https
+address, the checklist prints the two commands that bring it back.
+
+Keep the old copy for a week or two, then delete it, because it still holds the family's keys and chats:
+`docker compose down -v` in its folder, then the whole folder with its `backups/`.
+
+**The old machine is gone?** Run the one line with its last backup, then `./family go-live`.
+
+Good to know:
+
+- All data goes in `data/` inside the directory you choose, not in Docker's own storage. That needs a normal
+  Linux disk (ext4, xfs, btrfs, zfs), not a network share or a USB drive formatted for Windows.
+  `--docker-storage` keeps it in Docker's storage instead.
+- It starts the Hermes version the backup is from, so a move is never also an upgrade.
+  `./family update` moves on from it.
+- Settings that belong to a machine are fitted to the new one: the address in `BIND_IP` (the old one doesn't
+  exist here) and any port something else already uses. It says what it changes.
+- A **web sign-in** for a model or an MCP server (one made in a browser, not an API key) renews itself, and when
+  two machines renew the same one, it can end for both. So the copy sets these aside until you go live; the
+  checklist names them. If you go live without a final backup, the service may ask you to sign in again.
+- The new machine can be a **virtual machine**: run the line inside it. Give it an ordinary Linux such as Ubuntu
+  (a stripped-down microVM kernel can lack what Docker needs), the real CPU type, and its own disk rather than a
+  folder shared with the host. Firewall rules around it are a good idea, but add them after `go-live`: until then
+  it needs the old machine's ports 22 and 9121, and `go-live` takes a blocked old machine for one that is off.
+- Without questions, for a script: `move.sh --from FILE --to DIRECTORY --yes`, where FILE can be
+  `user@machine:/path/to/file`.
+- On Windows, clone this repository and run `.\family.ps1 restore FILE` in it.
+
+### Backups
+
+`./family backup` writes one file to `backups/`: chats, memories, skills, keys and Routines, each bot's
+`/workspace` and `/root`, its browser's logins and downloads, Signal accounts, each member's look and theme, and
+your `.env` and `family.toml`. Hermes is off for about a minute; the sandboxes are only paused, so what runs in
+them goes on afterwards. Not in it: software a bot installed outside `/root` and `/workspace`.
+
+The file is **not encrypted** and holds every key and password: keep it private, and only restore files you
+made yourself.
+
+`./family restore FILE` on a machine that already runs this family replaces everything Hermes holds with the
+backup, after saving what is there now to `backups/`. Your `.env` and `family.toml` stay as they are
+(`--settings` brings those back too). It also goes back to the Hermes version of the backup, so it undoes an
+update that went wrong.
+
+Backups from before this version (`hermes-data-….tar.gz`, and `signal-data-….tar.gz` with the Signal accounts)
+still work. On another machine they need the `.env` and `family.toml` that belong to them, in the same folder as
+the backup. They don't say which machine they are from, so what you restore from one always starts on hold:
+`./family go-live` turns it on. One that was made with a Hermes before 1.0 is updated to the newest version on
+the way.
+
 Without a backup, `init` + `hermes setup` + `apply` gives you the same family with empty memories.
-`docker compose down -v` deletes everything, including all bots' memory and chats.
+`docker compose down -v` deletes everything, including all bots' memory and chats; on a machine that was set up
+from a backup, delete the `data/` folder too, because that is where it all is.
+
+### The checklist
+
+`./family check` goes through every moving part, at any time, in a minute or two:
+
+```
+[ok]    Machine: 8 CPUs, 32 GB memory, 210 GB of disk free, Docker 29.1.3
+[ok]    All 6 services running, Hermes 1.0.0, the same version as the backup
+[ok]    Bots, chats and Routines matched the backup of 22 Dec 17:13; now 3 bots, 148 chats, ...
+[ok]    Model server answers from this machine (100.64.0.9:8080)
+[ok]    Each bot replies, opens its files, starts its Screen and has its browser logins (hub, husband and wife)
+[ok]    Each member can sign in and lands on their own bot (husband and wife)
+[ok]    Bots can message each other
+[held]  Signal and Routines: off until `./family go-live` (4 Routines paused)
+[ok]    The Webapp answers at http://100.64.0.7:9121
+[you]   https://hermes.example.ts.net has to be moved to this machine
+```
+
+`[fail]` says what is wrong and what to do, `[held]` is off on purpose until you go live, `[you]` is a step only
+you can take, and `[skip]` could not be tried because of a problem above it. Each bot really answers one question
+(in a chat that is deleted again) and really starts its Screen, unless someone is using it. Nothing is sent to
+anyone.
+
 
 ## Security model
 
 The goal: a bot that is tricked by a web page or a message should be stuck in its own sandbox, and even a
-fully compromised gateway should have a hard time reaching the machine underneath.
+fully compromised gateway should have a hard time reaching the machine underneath. One known gap: the
+[browser tool](#the-browser-tool-is-not-confined).
 
 **What is in place**
 
-- **No host access is configured.** No service mounts a host directory or the host's Docker socket. All
-  state lives in named Docker volumes. Backups are the only thing written to the host, when you ask.
+- **No host access is configured.** No service mounts the host's Docker socket or any host directory but its
+  own data: all state lives in named Docker volumes, or, after a restore on a new machine, in this folder's
+  `data/`. Otherwise only backups are written to the host, when you ask.
   (The one exception is outside the stack: when your machine has no Python 3.11+, the `family` launcher
   runs its script in a short-lived container that mounts this folder and your Docker socket, which is the
   same access you have when you type `docker` yourself.)
-- **Each bot's tools run in its own container** with all Linux capabilities dropped except five harmless
+- **Each bot's terminal, file and code tools run in its own container** with all Linux capabilities dropped except five harmless
   ones, `no-new-privileges`, and PID and memory limits. These are Hermes's defaults; the guard refuses a
   container that asks for more privilege.
 - **The sandbox cannot be switched off from inside Hermes.** A read-only Hermes "managed scope" file
   (`hermes-managed` in `compose.yaml`, mounted at `/etc/hermes/config.yaml`) locks `terminal.backend:
   docker` and `bot_desktop.placement: terminal` for every profile. A bot's settings page, a new profile
-  made in the Webapp, or `hermes config set` cannot move a bot's terminal, files, code, screen or browser
+  made in the Webapp, or `hermes config set` cannot move a bot's terminal, files, code or Screen
   into the gateway, where it could read every profile's data. Changing it means editing `compose.yaml`.
 - **Sandboxes cannot reach your network.** A firewall in `sandbox-host` drops sandbox traffic to private
   address ranges (your LAN, router, NAS, the Docker host, cloud metadata) and sandboxes cannot talk to each
@@ -344,6 +453,11 @@ fully compromised gateway should have a hard time reaching the machine underneat
 
 **What you should know**
 
+- <a id="the-browser-tool-is-not-confined"></a>**The browser tool is not confined.** The browser itself runs in
+  the bot's sandbox, but Hermes drives it with Python code that the bot writes and that runs in the *gateway*
+  (`browser_exec`). There it can read every profile's keys and chats, use the Signal service and reach your home
+  network, so a bot that a web page tricks can get out of its sandbox this way. Updating Hermes doesn't close this:
+  1.0.8 runs such code from a Webapp chat without asking, too. MCP servers and plugins run in the gateway as well.
 - **`sandbox-host` runs with `privileged: true`**, which Docker-in-Docker requires. A privileged container
   is not a security boundary: code running *as root inside `sandbox-host` itself* can take over the
   machine. Nothing in this design runs there except the Docker daemon, and reaching it takes a container
@@ -351,8 +465,9 @@ fully compromised gateway should have a hard time reaching the machine underneat
   **If the machine holds data you cannot afford to lose, do one of these:**
   1. Run this stack in a dedicated virtual machine (or a spare machine) that holds nothing important. This
      is the strongest and simplest option.
-  2. On a Linux host, install [Sysbox](https://github.com/nestybox/sysbox) and start with
-     `docker compose -f compose.yaml -f compose.sysbox.yaml up -d`, which removes `privileged` entirely.
+  2. On a Linux host, install [Sysbox](https://github.com/nestybox/sysbox), add `compose.sysbox.yaml` to the
+     `COMPOSE_FILE` line in `.env` (no such line yet: `COMPOSE_FILE=compose.yaml:compose.sysbox.yaml`) and run
+     `./family apply`. That removes `privileged` entirely.
      *This variant is provided but has not been tested.*
   - Docker Desktop on Windows or macOS already runs containers inside a VM, but that VM is set up to share
     files with your user account, so do not count it as protection for this purpose.
@@ -361,7 +476,7 @@ fully compromised gateway should have a hard time reaching the machine underneat
 - **Family members are trusted with each other.** Each person's login opens only their own bot, and the
   door refuses requests that name another profile. But Hermes itself states that a per-profile dashboard
   is a convenience, not a tenant boundary: a determined member who is already signed in could craft
-  requests that reach a sibling's data. Bots' own tools *are* separated (different containers). For hard
+  requests that reach a sibling's data. Bots' own tools *are* separated (different containers), except for the browser tool. For hard
   separation between people, Hermes's answer is one instance per person, which is a different design.
 - **The family Webapp (port 9121) has no separation between people.** Any member login there reaches
   every bot, including watching and taking over its browser, and its settings, including revealing the
@@ -402,7 +517,7 @@ scripted tool calls:
   reachable from the gateway and not from the sandbox side; Hermes's Signal adapter connecting to it
   after `apply` replaced an old sandbox address; `signal import` stopping the signal-cli in the owning
   sandbox only, leaving everything as it was when the copied store did not load or the service did not
-  start; `backup` and `restore` carrying its volume.
+  start.
 - `update --sandboxes` against a simulated newer sandbox image (Docker Hub was out of reach, so its two
   pull steps were skipped): without the flag `update` named the three bots on the old image; with it
   their sandboxes (one bot made in the Webapp) were removed, the old image deleted, and each came back
@@ -414,11 +529,23 @@ scripted tool calls:
   0.14.11's code): an allowed group, the home channel, a group the account left, `*`, an allowed ID that
   is no longer one of the account's groups, and a bot whose number the service does not hold.
 
-Not tested: a real model provider; the dashboard and Webapp UIs in an actual browser (only their HTTP and
-WebSocket endpoints); watching a screen through the admin Webapp; `update` pulling real new images (`backup` and `restore` were run); messaging
-platforms such as Telegram; linking or moving a real Signal account (Signal's servers were out of
-reach); Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet access
-(the test environment had none).
+- Moving, with a test family, from one machine to an empty second one (Ubuntu 24.04 with its own Docker, in a
+  container) over SSH: a trial copy on hold; `go-live` refusing while the old machine still answered; the final
+  backup over the trial; `go-live`, with the Routines missed meanwhile run once; a reboot; and going back with what
+  was said on the new machine. Chats, files, a browser's logins and downloads and a web sign-in came along.
+- Backups that are damaged, cut off, from a newer version or not what they say: refused, with nothing changed.
+  Ctrl+C in a backup and in a restore, a second backup during the first, and a helper container removed halfway:
+  Hermes was running again afterwards with its data. A simulation cut backup and restore at every single step.
+- Backups from before this version; a folder with a space in its name; `--docker-storage`; the launcher without Python.
+- The hold on Hermes 1.0.0 and 1.0.8: messages that waited, unfinished background jobs and web sign-ins stay
+  untouched on the copy and are used once after `go-live`.
+- All of this inside a small virtual machine (a Firecracker microVM with its own 6.18 kernel).
+
+Not tested: a real model provider; a move between two real machines; Tailscale against its real servers (the https
+steps were checked with stand-in answers); watching a screen through the admin Webapp; `update` pulling real new
+images; a connected messaging account, so linking, moving or going live with a real Signal account (Signal's servers
+were out of reach) or Telegram; `family.ps1` on a real Windows; Docker Desktop on Windows or macOS; the Sysbox
+variant; sandbox internet access (the test environment had none).
 
 ## Files
 
@@ -429,7 +556,11 @@ reach); Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet
 | `images/signal/` | signal-cli (Java build on Java 25, pinned and checksummed) for the `signal` service |
 | `images/door-auth/` | The doors' sign-in page, session check and per-member Webapp preferences (`auth.py`, no dependencies) |
 | `family`, `family.ps1` | The launchers: find Python 3.11+ or fall back to a container |
-| `scripts/family.py` | init / apply / status / logins / context / signal / update / backup / restore |
+| `move.sh` | The one line for a new machine: picks a backup and a directory, then runs `./family restore` |
+| `scripts/family.py` | Every `./family` command |
+| `scripts/checks/` | The parts of `./family check` that run inside the gateway |
+| `compose.data-dir.yaml` | Keeps all data in one folder (`DATA_DIR`); `restore` turns it on for a new machine |
+| `compose.hold.yaml` | Keeps a copy that isn't live quiet; `restore` turns it on, `go-live` takes it out |
 | `images/tools/` | The container the launchers fall back to (Python plus the Docker CLI) |
 | `images/sandbox-host/` | Official `docker:dind` plus the egress firewall |
 | `images/sandbox-guard/` | The Docker API allowlist proxy (`guard.py`, about 300 lines, no dependencies) |

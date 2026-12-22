@@ -36,10 +36,23 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 docker build -q -t hermes-family/tools images/tools | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Error "family: could not build the tools image. Is Docker Desktop running?" }
 
+# A backup to restore can be in another folder: the container gets that folder as /backup.
+$given = @($args)
+$backup = @()
+if ($given.Count -gt 1 -and $given[0] -eq "restore") {
+    foreach ($i in 1..($given.Count - 1)) {
+        if (Test-Path -LiteralPath $given[$i] -PathType Leaf) {
+            $file = Get-Item -LiteralPath $given[$i]
+            $backup = @("-v", "$($file.DirectoryName):/backup:ro")
+            $given[$i] = "/backup/$($file.Name)"
+        }
+    }
+}
+
 $tty = @()
 if (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) { $tty = @("-t") }
 docker run --rm -i @tty `
     -e FAMILY_CMD `
-    -v "${PWD}:/work" -v "//var/run/docker.sock:/var/run/docker.sock" `
-    hermes-family/tools @args
+    -v "${PWD}:/work" @backup -v "//var/run/docker.sock:/var/run/docker.sock" `
+    hermes-family/tools @given
 exit $LASTEXITCODE
