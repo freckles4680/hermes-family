@@ -356,13 +356,58 @@ Good to know:
 - A **web sign-in** for a model or an MCP server (one made in a browser, not an API key) renews itself, and when
   two machines renew the same one, it can end for both. So the copy sets these aside until you go live; the
   checklist names them. If you go live without a final backup, the service may ask you to sign in again.
-- The new machine can be a **virtual machine**: run the line inside it. Give it an ordinary Linux such as Ubuntu
-  (a stripped-down microVM kernel can lack what Docker needs), the real CPU type, and its own disk rather than a
-  folder shared with the host. Firewall rules around it are a good idea, but add them after `go-live`: until then
-  it needs the old machine's ports 22 and 9121, and `go-live` takes a blocked old machine for one that is off.
+- The new machine can be a [virtual machine](#in-a-virtual-machine-of-its-own).
 - Without questions, for a script: `move.sh --from FILE --to DIRECTORY --yes`, where FILE can be
   `user@machine:/path/to/file`.
 - On Windows, clone this repository and run `.\family.ps1 restore FILE` in it.
+
+### In a virtual machine of its own
+
+A VM has its own kernel, a second wall around everything Hermes does. `vm.py` makes an Ubuntu VM for Hermes with
+[QEMU/KVM](https://www.qemu.org/) and [libvirt](https://libvirt.org/), the standard open source VM software of Linux,
+and puts a firewall around it. The VM reaches the internet and the addresses you allow, such as the model server. It
+doesn't reach the rest of your home network, your other Tailscale machines, or the machine it runs on. The firewall is
+outside the VM, so it also holds for what runs outside the bots' sandboxes, such as
+[the browser tool](#the-browser-tool-is-not-confined), and nothing in the VM can change it.
+
+On the machine that will hold the VM (Debian or Ubuntu on an Intel or AMD processor, with 16 GB of memory or more):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/freckles4680/hermes-family/main/vm.py
+```
+
+```bash
+sudo python3 vm.py create
+```
+
+It asks for the model server, the address of the machine Hermes runs on now (it can be this same one) and a folder for
+the VM's disk. Keep that folder on the system disk or a normal drive, not on CasaOS's merged storage, which comes up
+too late. The VM starts and stops with the machine, and doesn't start without its firewall. Then [move
+Hermes](#moving-to-another-machine) into it, in the same steps as above but typed on the machine itself:
+
+| | |
+|---|---|
+| `sudo hermes-vm move` | the one line, in the VM: first `t` for a trial, later `f` for the final backup. With a FILE behind it: from a backup on this machine |
+| `sudo hermes-vm check` | does it all work: the VM, what it reaches and what it doesn't, the https address. It prints the next step |
+| `sudo hermes-vm family go-live` | any `./family` command in the VM |
+| `sudo hermes-vm backup` | make a backup in the VM and bring it out, to the folder you are in or the one you name |
+| `sudo hermes-vm allow 192.168.1.20:8123 "Home Assistant"` | let the VM reach one more address; `block` takes it away again |
+| `sudo hermes-vm login` | a terminal in the VM. Hermes is in `~/hermes-family` there, and everything else in this README works as before, such as [updating](#updating) |
+| `sudo hermes-vm delete` | delete the VM with everything in it |
+
+- **Tailscale goes on the machine, not in the VM**, in version 1.92 or newer. There the firewall sees where traffic
+  really goes; from inside the VM it would all be one encrypted stream. `sudo hermes-vm check` prints the
+  `tailscale serve` command for the family's https address, or says where to find it.
+- Hermes in the VM can only be opened from the machine itself (and through Tailscale there). That goes for the admin
+  Webapp too: `sudo tailscale serve --bg --https=8444 http://10.77.0.2:9120` puts it on
+  `https://<the machine's Tailscale name>:8444`.
+- Keep a backup outside the VM. If the VM is ever lost or broken into: `sudo hermes-vm delete`, download `vm.py` again,
+  `sudo python3 vm.py create`, `sudo hermes-vm move FILE` and `sudo hermes-vm family go-live`.
+- Going back: `sudo hermes-vm backup --final` switches Hermes in the VM off and brings the file out. Then
+  `./family restore FILE` and `./family go-live` in the old folder.
+- To update `hermes-vm` and its firewall, download `vm.py` again and run `sudo python3 vm.py create`. It keeps an
+  existing VM and what runs in it.
+- The VM installs Ubuntu's security updates by itself; the machine under it needs its own.
 
 ### Backups
 
@@ -540,12 +585,18 @@ scripted tool calls:
 - The hold on Hermes 1.0.0 and 1.0.8: messages that waited, unfinished background jobs and web sign-ins stay
   untouched on the copy and are used once after `go-live`.
 - All of this inside a small virtual machine (a Firecracker microVM with its own 6.18 kernel).
+- `vm.py`, with an **emulated processor** (the test machine offers no KVM) and a pretend home network and tailnet:
+  - On Ubuntu 24.04 with AppArmor, `ufw` and the `nftables` service on: `create` from nothing, a reboot of the machine,
+    the VM refusing to start without its rules, the rules surviving a restart of the `nftables` service, `delete`.
+  - As root in the VM, beside a Docker on the machine: the model server's port, the old machine and the internet opened;
+    another port on the model server, another tailnet machine, the router, two other computers, the machine itself on
+    all its addresses, a port Docker published there, faked sender addresses, faked DNS answers and IPv6 did not.
 
-Not tested: a real model provider; a move between two real machines; Tailscale against its real servers (the https
-steps were checked with stand-in answers); watching a screen through the admin Webapp; `update` pulling real new
-images; a connected messaging account, so linking, moving or going live with a real Signal account (Signal's servers
-were out of reach) or Telegram; `family.ps1` on a real Windows; Docker Desktop on Windows or macOS; the Sysbox
-variant; sandbox internet access (the test environment had none).
+Not tested: a real model provider; a move between two real machines; `vm.py` with real KVM, on Debian or on CasaOS;
+Tailscale against its real servers (the https steps were checked with stand-in answers); watching a screen through the
+admin Webapp; `update` pulling real new images; a connected messaging account, so linking, moving or going live with a
+real Signal account (Signal's servers were out of reach) or Telegram; `family.ps1` on a real Windows; Docker Desktop
+on Windows or macOS; the Sysbox variant; sandbox internet access (the test environment had none).
 
 ## Files
 
@@ -557,6 +608,7 @@ variant; sandbox internet access (the test environment had none).
 | `images/door-auth/` | The doors' sign-in page, session check and per-member Webapp preferences (`auth.py`, no dependencies) |
 | `family`, `family.ps1` | The launchers: find Python 3.11+ or fall back to a container |
 | `move.sh` | The one line for a new machine: picks a backup and a directory, then runs `./family restore` |
+| `vm.py` | Makes a virtual machine for Hermes with a firewall around it; installs itself as `hermes-vm` |
 | `scripts/family.py` | Every `./family` command |
 | `scripts/checks/` | The parts of `./family check` that run inside the gateway |
 | `compose.data-dir.yaml` | Keeps all data in one folder (`DATA_DIR`); `restore` turns it on for a new machine |

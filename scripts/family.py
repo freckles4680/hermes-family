@@ -1412,6 +1412,19 @@ def cmd_status(_: argparse.Namespace) -> None:
     say(f"Admin Webapp: {admin_url}   (all bots, screens and takeover)")
     if held(env):
         say(f"\nOn hold: this copy is not live yet, so Signal and Routines are off. `{CMD} go-live` turns them on.")
+    say_vm_address(env)
+
+
+def from_outside(command: str) -> str:
+    """How to give a command after move.sh, which leaves people in another folder, or outside the VM."""
+    if read_env().get("BIND_IP") == VM_ADDRESS:
+        return f"sudo hermes-vm family {command}     (on the machine the VM runs on)"
+    return f"{CD}{CMD} {command}"
+
+
+def say_vm_address(env: dict[str, str]) -> None:
+    if env.get("BIND_IP") == VM_ADDRESS:
+        say(f"\n{VM_ADDRESS} only opens on the machine this VM runs on. The https address for everyone else: `sudo hermes-vm check` there.")
 
 
 def cmd_logins(_: argparse.Namespace) -> None:
@@ -1428,6 +1441,7 @@ def cmd_logins(_: argparse.Namespace) -> None:
     if member_dashboards_open(family):
         say("")
         say(f"The same logins also open each member's own dashboard at {door_url}.")
+    say_vm_address(env)
 
 
 def sandbox_docker(*args: str, **options) -> subprocess.CompletedProcess:
@@ -2178,6 +2192,7 @@ def cmd_backup(args: argparse.Namespace) -> None:
 MACHINE_KEYS = ("BIND_IP", "FAMILY_BIND", "ADMIN_BIND", "FAMILY_PORT", "WEBAPP_PORT", "ADMIN_PORT",
                 "DATA_DIR", "COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "STACK_ID", "HERMES_DIGEST")
 DATA_FOLDERS = ("hermes-data", "sandbox-images", "family-config", "door-state", "family-prefs", "signal-data")
+VM_ADDRESS = "10.77.0.2"  # of the VM that vm.py makes; only the machine it runs on can open it
 LINUX_DISKS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "bcachefs"}
 
 
@@ -2241,8 +2256,10 @@ def https_addresses(env: dict[str, str]) -> list[dict] | None:
         for address, web in (part.get("Web") or {}).items():
             host, _, port = address.rpartition(":")
             target = str(((web.get("Handlers") or {}).get("/") or {}).get("Proxy", "")).rstrip("/")
+            if f"//{VM_ADDRESS}:" in target and port == "8443":  # vm.py's, for a look at a trial copy
+                continue
             if (part.get("TCP") or {}).get(port, {}).get("HTTPS") and target.endswith(f":{env.get('WEBAPP_PORT') or 9121}"):
-                found.append({"url": f"https://{host}" + ("" if port == "443" else f":{port}"), "service": service})
+                found.append({"url": f"https://{host}" + ("" if port == "443" else f":{port}"), "service": service, "target": target})
     if found:
         tags = ((tailscale("status?peers=false", "status", "--json", "--peers=false") or {}).get("Self") or {}).get("Tags") or []
         found[0]["tags"] = tags
@@ -2265,6 +2282,12 @@ def fit_addresses(env: dict[str, str]) -> dict[str, str]:
     something else uses here."""
     here, change = machine_addresses(), {}
     wanted = {key: env[key] for key in ("BIND_IP", "FAMILY_BIND", "ADMIN_BIND") if env.get(key)}
+    if VM_ADDRESS in sum(here.values(), []):
+        change = {key: VM_ADDRESS for key in {"BIND_IP", *wanted} if wanted.get(key) != VM_ADDRESS}
+        if change:
+            say(f"  address: {VM_ADDRESS}, this VM's own. Only the machine it runs on can open it, and Tailscale there leads the\n"
+                "    family to it")
+        wanted = {}
     kinds = {key: address_kind(value) for key, value in wanted.items()}
     while "Tailscale" in kinds.values() and "Tailscale" not in here and sys.stdin.isatty():
         if input("  The family reaches Hermes over Tailscale, and this machine has no Tailscale address. Set it up now\n"
@@ -2538,7 +2561,7 @@ def cmd_restore(args: argparse.Namespace) -> None:
         mine = {k: env.get(k) for k in MACHINE_KEYS if installed} | storage
         # An address that was only a stand-in (this machine alone) is worked out again from the backup's.
         for key in ("BIND_IP", "FAMILY_BIND", "ADMIN_BIND", "FAMILY_PORT", "WEBAPP_PORT", "ADMIN_PORT"):
-            if mine.get(key) in (None, "", "127.0.0.1"):
+            if mine.get(key) in (None, "", "127.0.0.1") and not (installed and theirs.get(key) == VM_ADDRESS):
                 mine[key] = theirs.get(key)
         mine |= fit_addresses({k: v for k, v in mine.items() if v})
         mine["STACK_ID"] = env["STACK_ID"] if installed and "STACK_ID" in env else secrets.token_hex(16)
@@ -2593,7 +2616,7 @@ def cmd_restore(args: argparse.Namespace) -> None:
         apply_family(args)
     except BaseException:
         if in_place:
-            say(f"\nThe backup's data is in place, but starting everything did not finish. To go on:\n    {CD}{CMD} apply")
+            say(f"\nThe backup's data is in place, but starting everything did not finish. To go on:\n    {from_outside('apply')}")
         elif installed:
             with uninterrupted():
                 for file, content in zip((ENV_FILE, FAMILY_FILE), before):
@@ -2605,16 +2628,20 @@ def cmd_restore(args: argparse.Namespace) -> None:
     ok = check_everything()
     restored["bots"] = last_json(gateway_python(COUNT, answers=True), restored["bots"])  # later messages are people's own
     write_private(RESTORED_FILE, json.dumps(restored, indent=1))
-    webapp = addresses(read_env())[1]
+    webapp, go_live, in_vm = addresses(read_env())[1], from_outside("go-live"), read_env().get("BIND_IP") == VM_ADDRESS
+    again = "`sudo hermes-vm move`" if in_vm else "move.sh"
     if not hold:
         say("\nRestored, and live." + (f" What it replaced is in {replaced}" if replaced else ""))
     elif old.get("final"):
-        say(f"\nEverything is here, on hold. Look around at {webapp}, then turn it on:\n    {CD}{CMD} go-live")
+        say(f"\nEverything is here, on hold. Look around at {webapp}, then turn it on:\n    {go_live}")
     else:
         say(f"\nThis is a trial copy at {webapp}. The old machine stays the real one: chats here are replaced later.\n"
-            "When it looks right, move for good: run move.sh again and choose `f`, the final backup. (By hand: `./family\n"
+            f"When it looks right, move for good: run {again} again and choose `f`, the final backup. (By hand: `./family\n"
             "backup --final` on the old machine, then restore that file here.) After that, or right now if the old\n"
-            f"machine is gone for good:\n    {CD}{CMD} go-live")
+            f"machine is gone for good:\n    {go_live}")
+    if hold and in_vm:
+        say("Only the machine the VM runs on can open that address. `sudo hermes-vm check` there shows how to look at it from\n"
+            "another device.")
     if not ok:
         sys.exit(1)
 
@@ -2758,7 +2785,8 @@ def cmd_go_live(args: argparse.Namespace) -> None:
     ok = check_everything()
     say("\nThis machine is live." if ok else "\nThis machine is live, with the problems above.")
     if manifest:
-        say(f"The way back: `{CMD} backup --final` here, which also keeps this machine off, then `{CMD} go-live` on the\n"
+        back = "`sudo hermes-vm backup --final`" if env.get("BIND_IP") == VM_ADDRESS else f"`{CMD} backup --final` here"
+        say(f"The way back: {back}, which also keeps this machine off, then `{CMD} go-live` on the\n"
             "old one. To take along what was said here, restore that file there before you go live.\n"
             "Keep the old machine's copy for a week or two. After that delete it, because it still holds the family's keys and\n"
             "chats: `docker compose down -v` in its folder, then the folder itself. The same goes for the files in backups/.")
@@ -2881,7 +2909,9 @@ def check_models(bots: list[str]) -> tuple[list[tuple], set[str]]:
     for (host, problem), users in servers.items():
         if problem:
             rows.append(("fail", f"Model server {host}: {problem}", f"Used by {names(users)}."
-                         + (" Does it only let the old machine in?" if "no connection" in problem else "")))
+                         + ("" if "no connection" not in problem else
+                            " On your own network? Then on the machine the VM runs on: sudo hermes-vm allow ADDRESS:PORT"
+                            if read_env().get("BIND_IP") == VM_ADDRESS else " Does it only let the old machine in?")))
     if good := sorted({host for host, problem in servers if not problem}):
         rows.append(("ok", f"Model server answers from this machine ({', '.join(good)})"))
     return rows, dead
@@ -3037,9 +3067,20 @@ def check_address(env: dict[str, str], restored: dict):
     if address_kind(ip) == "Tailscale" and helper("--network", "host", script="cat /proc/sys/net/ipv4/ip_nonlocal_bind").strip() == "0":
         yield ("you", "Reboots: Docker can start before Tailscale has its address, and Hermes then stays off. To rule that out, once:",
                "echo net.ipv4.ip_nonlocal_bind=1 | sudo tee /etc/sysctl.d/99-hermes-family.conf && sudo sysctl --system")
+    if ip == VM_ADDRESS:  # Tailscale runs outside the VM, and the firewall there keeps the VM away from it
+        for route in before:
+            if held(env) and not manifest.get("final"):
+                yield ("held", f"{route['url']} stays with the old machine until you move for good")
+            else:
+                yield ("you", f"{route['url']} can't be tried from inside the VM. On the machine it runs on, `sudo hermes-vm check` does that.",
+                       "If it doesn't lead here yet:", *move_https(route, target, "the machine the VM runs on"))
+        return
     for route in routes or before:
         who, service = answers[route["url"]], route["service"]
-        if who == own_id != "":
+        if f"//{VM_ADDRESS}:" in route.get("target", "") and routes:
+            where = f"--service={service}" if service else "--bg"
+            yield ("you", f"{route['url']} still leads to the VM. To bring it back:", f"sudo tailscale serve {where} --https=443 {target}")
+        elif who == own_id != "":
             yield ("ok", f"{route['url']} leads here. Open it once on a phone too")
         elif nameless and who == "other":
             yield ("skip", f"{route['url']} answers. Whether it leads here can be told after the next `{CMD} apply`")
@@ -3059,16 +3100,18 @@ def check_address(env: dict[str, str], restored: dict):
             yield ("you", f"{route['url']} gives no answer from this machine; try it on a phone")
 
 
-def move_https(route: dict, target: str) -> list[str]:
+def move_https(route: dict, target: str, here: str = "this machine") -> list[str]:
     if not route["service"]:
-        return ["This address contains the old machine's name, so it changes. On this machine:",
+        change = "contains the old machine's name, so it changes" if here == "this machine" else (
+            "has a machine's name in it, so it changes if that is another machine than before")
+        return [f"This address {change}. On {here}:",
                 f"    sudo tailscale serve --bg --https=443 {target}"]
     name = route["service"].removeprefix("svc:")
     tags = ", ".join(route.get("tags") or []) or "the tag the old machine has"
     return [f"1. On the old machine:   sudo tailscale serve drain svc:{name}",
-            f"2. In https://login.tailscale.com/admin/machines give this machine {tags}  (... > Edit ACL tags)",
-            f"3. On this machine:      sudo tailscale serve --service=svc:{name} --https=443 {target}",
-            f"4. In https://login.tailscale.com/admin/services open {name} and approve this machine"]
+            f"2. In https://login.tailscale.com/admin/machines give {here} {tags}  (... > Edit ACL tags)",
+            f"3. On {here + ':':<18} sudo tailscale serve --service=svc:{name} --https=443 {target}",
+            f"4. In https://login.tailscale.com/admin/services open {name} and approve {here}"]
 
 
 def check_private():
