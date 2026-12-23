@@ -1764,8 +1764,10 @@ if action != "in" and os.path.isdir(aside):
 # What every profile holds, read while nothing writes to it (or, in `check`, beside a running Hermes).
 COUNT = r"""
 import glob, json, os, sqlite3
+# A deleted bot can leave a folder behind that has none of these, as in Hermes' named_profile_has_identity().
+OF_A_BOT = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
 homes = {"default": "/opt/data", **{os.path.basename(p): p for p in sorted(glob.glob("/opt/data/profiles/*"))
-                                    if os.path.isdir(p)}}
+                                    if any(os.path.lexists(f"{p}/{f}") for f in OF_A_BOT)}}
 out = {}
 for name, home in homes.items():
     n = out[name] = {"chats": 0, "messages": 0, "routines": 0, "intact": True}
@@ -2948,6 +2950,7 @@ def ask_bot(bot: str) -> str:
 
 def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: dict):
     had_logins, since = set((restored.get("manifest") or {}).get("browsers") or []), time.time() - 60
+    waiting = set(saved_browser_profiles())
 
     def one(bot: str) -> list[str]:
         reply = ask_bot(bot) if bot not in dead | signed_in else ""
@@ -2956,7 +2959,9 @@ def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: d
             return [*problems, f"its sandbox could not be checked ({r['error']})"]
         problems += [f"{what}: {r[key]}" for key, what in (("sandbox", "sandbox"), ("files", "files"), ("screen", "Screen"))
                      if r[key] not in ("ok", "not checked")]
-        if bot in had_logins and r["browser_profile"] is False:
+        if bot in waiting:
+            problems.append(f"its browser logins from the backup are not back in place yet; this does it: {CMD} apply")
+        elif bot in had_logins and r["browser_profile"] is False:
             problems.append("its browser logins from the backup are missing")
         return problems
 

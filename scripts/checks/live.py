@@ -98,7 +98,10 @@ from hermes_cli.config import load_config
 set_multiplex_active(True)
 
 locks = {os.path.basename(p)[:-5] for p in glob.glob(f"{_get_lock_dir()}/*.lock") if mine(load(p, {}))}
-homes = {"default": ROOT, **{os.path.basename(p): p for p in sorted(glob.glob(f"{ROOT}/profiles/*")) if os.path.isdir(p)}}
+# A deleted bot can leave a folder behind that has none of these, as in Hermes' named_profile_has_identity().
+OF_A_BOT = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
+homes = {"default": ROOT, **{os.path.basename(p): p for p in sorted(glob.glob(f"{ROOT}/profiles/*"))
+                             if any(os.path.lexists(f"{p}/{f}") for f in OF_A_BOT)}}
 seen, bots = set(), {}
 hub_models, _ = set_aside(ROOT)
 for name, home in homes.items():
