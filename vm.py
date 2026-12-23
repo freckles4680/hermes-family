@@ -184,16 +184,18 @@ def die(line: str) -> None:
 
 
 def run(*command: str, check: bool = True, stdin: str | None = None) -> str:
-    """The output of a command, or what it said when it failed and `check` is off."""
+    """The output of a command, or all it said when it failed and `check` is off. Remarks beside the output of one that
+    worked are left out: virsh and tailscale make some, and the output is read by this script."""
     try:
-        done = subprocess.run(command, input=stdin, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        done = subprocess.run(command, input=stdin, text=True, errors="replace", capture_output=True,
                               env={**os.environ, "LC_ALL": "C"})
     except FileNotFoundError:
         die(f"this needs `{command[0]}`, which is not installed here")
         raise
+    said = done.stdout + done.stderr if done.returncode else done.stdout
     if check and done.returncode:
-        die(f"`{' '.join(command[:4])}` failed:\n{done.stdout.strip()[-1500:]}")
-    return done.stdout
+        die(f"`{' '.join(command[:4])}` failed:\n{said.strip()[-1500:]}")
+    return said
 
 
 def works(*command: str) -> bool:
@@ -659,7 +661,8 @@ docker ps --filter label=com.docker.compose.project=hermes-family --filter label
 	--format '{{.Label "com.docker.compose.project.config_files"}}|{{.Label "com.docker.compose.project.working_dir"}}' |
 	while IFS='|' read -r files dir; do case $files in *compose.hold*)
 		grep -q '"final": true' "$dir/restored.json" && echo "hold final" || echo "hold trial" ;; esac; done
-[ -n "$(docker ps -aq --filter label=com.docker.compose.project=hermes-family)" ] && echo "installed yes"
+if [ -n "$(docker ps -aq --filter label=com.docker.compose.project=hermes-family)" ]; then echo "installed yes"
+elif grep -q '"final_backup"' ~/hermes-family/restored.json 2>/dev/null; then echo "installed off"; fi
 echo "id $(curl -s -m 8 "http://GUEST:$port/_family/id" | tr -dc '0-9a-f' | head -c 32)"
 """.replace("GUEST", GUEST)
 
@@ -721,6 +724,8 @@ def check() -> bool:
             good.append(check_https(seen["id"], webapp))
             if old:
                 row("you", "The move is done, so the VM doesn't need the old machine any more:", f"sudo hermes-vm block {' '.join(old)}")
+    elif seen.get("installed") == "off":
+        row("you", "Hermes in the VM is off since `backup --final`, and stays off. To use it here again:", "sudo hermes-vm family go-live")
     elif seen.get("installed"):
         good.append(row("fail", "Hermes is in the VM but doesn't answer. After a start it takes some minutes. If it stays like this:",
                         "sudo hermes-vm family apply"))

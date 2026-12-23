@@ -2192,7 +2192,7 @@ def cmd_backup(args: argparse.Namespace) -> None:
     if args.final:
         say(f"\nThis machine is now off, and stays off: starting it would not turn Signal or Routines on.\n"
             f"Next: restore this file on the new machine, then run `{CMD} go-live` there.\n"
-            f"To come back to this machine instead: `{CMD} go-live` here.")
+            f"To come back to this machine instead: {from_outside('go-live')}")
     elif "gateway" not in running_services():
         say("\nHermes is off" + ("" if was_on else ", as it was before") + ". " + (switched_off() or f"To turn it on: {CMD} apply"))
         if was_on:
