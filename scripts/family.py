@@ -1020,13 +1020,24 @@ def has_session(name: str, title: str) -> bool:
     return text(r).strip().splitlines()[-1:] == ["yes"]
 
 
+# A deleted bot can leave a folder behind, and Hermes keeps notes on those in `.deleted`. So this asks Hermes; versions
+# before 1.0 can't say it.
+BOTS = r"""
+import json, os
+try:
+    from hermes_cli.profiles import list_profile_names
+    names = list_profile_names()
+except ImportError:
+    d = "/opt/data/profiles"
+    names = [n for n in (os.listdir(d) if os.path.isdir(d) else []) if not n.startswith(".")]
+print(json.dumps(names))
+"""
+
+
 def list_profiles() -> set[str]:
-    names = {p["name"] for p in json.loads(text(compose(
-        "exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
-        "import json,os; d='/opt/data/profiles'; "
-        "print(json.dumps([{'name': n} for n in (os.listdir(d) if os.path.isdir(d) else [])]))",
-        answers=True)).strip().splitlines()[-1])}
-    return names | {"default"}
+    said = compose("exec", "-T", "-u", "hermes", "-e", "HERMES_HOME=/opt/data", "-w", "/opt/hermes", "gateway",
+                   "/opt/hermes/.venv/bin/python", "-c", BOTS, answers=True)
+    return {*json.loads(text(said).strip().splitlines()[-1]), "default"}
 
 
 def cmd_context(_: argparse.Namespace) -> None:
