@@ -401,6 +401,8 @@ Hermes](#moving-to-another-machine) into it, in the same steps as above but type
 - Hermes in the VM can only be opened from the machine itself (and through Tailscale there). That goes for the admin
   Webapp too: `sudo tailscale serve --bg --https=8444 http://10.77.0.2:9120` puts it on
   `https://<the machine's Tailscale name>:8444`.
+- What anyone on the internet can open, the VM can too. That includes your router's public address: some routers show
+  their settings page there to devices at home, so give the router a good password.
 - Keep a backup outside the VM. If the VM is ever lost or broken into: `sudo hermes-vm delete`, download `vm.py` again,
   `sudo python3 vm.py create`, `sudo hermes-vm move FILE` and `sudo hermes-vm family go-live`.
 - Going back: `sudo hermes-vm backup --final` switches Hermes in the VM off and brings the file out. Then

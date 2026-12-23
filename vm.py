@@ -651,7 +651,7 @@ def should_be_blocked() -> dict[str, list[str]]:
 PROBE = """
 try() { timeout 15 bash -c 'exec 3<>"/dev/tcp/${0%:*}/${0##*:}"' "$1" 2>/dev/null && echo "$1 open" || echo "$1 closed"; }
 for address; do try "$address" & done
-{ curl -fsS -m 30 -o /dev/null https://github.com 2>/dev/null && echo "internet open" || echo "internet closed"; } &
+{ curl -sS -m 30 -o /dev/null https://github.com 2>/dev/null && echo "internet open" || echo "internet closed"; } &
 wait
 port=$(docker ps --filter label=com.docker.compose.project=hermes-family --format '{{.Ports}}' | sed -nE 's/.*:([0-9]+)->9121.*/\\1/p' | head -n 1)
 echo "port ${port:=9121}"
@@ -659,6 +659,7 @@ docker ps --filter label=com.docker.compose.project=hermes-family --filter label
 	--format '{{.Label "com.docker.compose.project.config_files"}}|{{.Label "com.docker.compose.project.working_dir"}}' |
 	while IFS='|' read -r files dir; do case $files in *compose.hold*)
 		grep -q '"final": true' "$dir/restored.json" && echo "hold final" || echo "hold trial" ;; esac; done
+[ -n "$(docker ps -aq --filter label=com.docker.compose.project=hermes-family)" ] && echo "installed yes"
 echo "id $(curl -s -m 8 "http://GUEST:$port/_family/id" | tr -dc '0-9a-f' | head -c 32)"
 """.replace("GUEST", GUEST)
 
@@ -720,8 +721,11 @@ def check() -> bool:
             good.append(check_https(seen["id"], webapp))
             if old:
                 row("you", "The move is done, so the VM doesn't need the old machine any more:", f"sudo hermes-vm block {' '.join(old)}")
+    elif seen.get("installed"):
+        good.append(row("fail", "Hermes is in the VM but doesn't answer. After a start it takes some minutes. If it stays like this:",
+                        "sudo hermes-vm family apply"))
     else:
-        row("you", "Hermes does not answer in the VM yet", "Not moved yet? sudo hermes-vm move")
+        row("you", "Hermes is not in the VM yet", "sudo hermes-vm move")
     return all(good)
 
 
