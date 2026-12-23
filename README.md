@@ -590,9 +590,13 @@ scripted tool calls:
 - `vm.py`, with an **emulated processor** (the test machine offers no KVM) and a pretend home network and tailnet:
   - On Ubuntu 24.04 with AppArmor, `ufw` and the `nftables` service on: `create` from nothing, a reboot of the machine,
     the VM refusing to start without its rules, the rules surviving a restart of the `nftables` service, `delete`.
-  - As root in the VM, beside a Docker on the machine: the model server's port, the old machine and the internet opened;
-    another port on the model server, another tailnet machine, the router, two other computers, the machine itself on
-    all its addresses, a port Docker published there, faked sender addresses, faked DNS answers and IPv6 did not.
+  - As root in the VM and in the gateway container, with everything running and beside a Docker on the machine: the
+    model server's port, the old machine and the internet opened; another port on the model server, another tailnet
+    machine, the router, two other computers, the machine itself on all its addresses, a port Docker published there,
+    faked sender addresses, faked DNS answers and IPv6 did not.
+  - The whole test family in the VM: restored from a backup, `go-live` (refused while the old machine answers), a chat
+    that reaches the model server, a bot's screen and browser logins, `backup` and `backup --final`, and everything
+    coming back by itself after the machine was cut off in the middle of a restore.
 
 Not tested: a real model provider; a move between two real machines; `vm.py` with real KVM, on Debian or on CasaOS;
 Tailscale against its real servers (the https steps were checked with stand-in answers); watching a screen through the
