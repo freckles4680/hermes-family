@@ -562,20 +562,29 @@ def cmd_move(args: argparse.Namespace) -> None:
     enter(f"{MOVE} --from ~/{file.name}")
 
 
-def what_runs() -> tuple[str, str]:
-    """`family`, one Hermes for all, or `accounts`, one for each; and the folder it is in. What is on comes first."""
-    found = inside("""for all in "" -a; do for kind in family:com.docker.compose.project=hermes-family accounts:hermes.setup; do
-        folder=$(docker ps $all --filter "label=${kind#*:}" --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -n 1)
-        [ -z "$folder" ] || { echo "${kind%%:*}|$folder"; exit; }
-    done; done""")
+def what_runs() -> tuple[dict[str, str], dict[str, str]]:
+    """The folder of `family`, one Hermes for all, and of `accounts`, one for each: first of what is live in the VM, then of
+    everything in there, such as a trial copy on hold. What is on comes first."""
+    found = inside("""
+        list() { docker ps $1 --filter "label=$2" --format "$3"'|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.config_files"}}' | grep "|gateway|"; }
+        both() { list "$1" com.docker.compose.project=hermes-family family; list "$1" hermes.setup accounts; }
+        both "" | grep -v compose.hold; echo --; both ""; both -a""")
     if found is None:
         die("the VM does not answer: sudo hermes-vm check")
-    kind, _, folder = found.strip().partition("|")
-    return ("accounts" if kind == "accounts" else "family", folder or f"/home/{USER}/hermes-family")
+
+    def folders(lines: str) -> dict[str, str]:
+        rows = [line.split("|") for line in lines.splitlines() if "|" in line]
+        return {"accounts" if row[0] == "accounts" else "family": row[1] for row in reversed(rows) if row[1]}
+
+    live = folders(found.partition("--\n")[0])
+    every = folders(found)
+    return live, {**live, **every} or {"family": f"/home/{USER}/hermes-family"}
 
 
 def cmd_hermes(args: argparse.Namespace) -> None:
-    enter(f"cd {shlex.quote(what_runs()[1])} && ./{args.command_name} {shlex.join(args.command)}")
+    _, every = what_runs()
+    folder = every.get(args.command_name) or next(iter(every.values()))
+    enter(f"cd {shlex.quote(folder)} && ./{args.command_name} {shlex.join(args.command)}")
 
 
 def cmd_backup(args: argparse.Namespace) -> None:
@@ -585,8 +594,13 @@ def cmd_backup(args: argparse.Namespace) -> None:
         die(f"{target} is not a folder")
     if shared := network_share(target):
         say(f"Careful: {shared} is a network share, and the backup holds every key and password. Better use a folder outside it.\n")
-    kind, home = what_runs()
-    folder, make = shlex.quote(f"{home}/backups"), f"cd {shlex.quote(home)} && ./{kind} backup{' --final' if args.final else ''}"
+    live, every = what_runs()
+    for kind, home in (live or every).items():
+        bring_backup(kind, home, target, args.final)
+
+
+def bring_backup(kind: str, home: str, target: Path, final: bool) -> None:
+    folder, make = shlex.quote(f"{home}/backups"), f"cd {shlex.quote(home)} && ./{kind} backup{' --final' if final else ''}"
     newest = f"cd {folder} && ls -t hermes-{kind}-*.tar 2>/dev/null | head -n 1"
     before = inside(newest)
     if subprocess.run([*ssh(*(["-t"] if sys.stdin.isatty() else [])), f"bash -lc {shlex.quote(make)}"]).returncode:
@@ -733,9 +747,12 @@ def check() -> bool:
     else:
         row("skip", "Nothing here answers that the VM should not reach, so blocking could not be tried")
     at = lambda port: f"http://{GUEST}:{port}"
+    spare = seen.get("hold") and any(hold == "live" for _, _, hold, _ in accounts)
     if live:
         row("ok", f"Hermes answers in the VM: {at(seen['port'])} from this machine")
-        if hold := seen.get("hold"):
+        if spare:
+            row("held", "That is a copy of the shared family. The accounts are live and don't need it. How to switch it off:", "sudo hermes-vm family status")
+        elif hold := seen.get("hold"):
             on_hold("family", hold, at(seen["port"]))
         else:
             good.append(check_https(at(seen["port"]), "/_family/id", seen["id"]))
@@ -748,7 +765,7 @@ def check() -> bool:
     good += [check_https(at(port), "/api/health", '"ok":true', name) for name, port, hold, answers in accounts
              if hold == "live" and answers == "yes"]
     if live or accounts:
-        if old and moved and not (waiting or live and seen.get("hold")):
+        if old and moved and not (waiting or live and seen.get("hold") and not spare):
             row("you", "The move is done, so the VM doesn't need the old machine any more:", "sudo hermes-vm block --old-machine")
     elif known := re.fullmatch(r"(yes|off) (family|accounts)", seen.get("installed", "")):
         if known[1] == "off":

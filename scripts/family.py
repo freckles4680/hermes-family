@@ -993,10 +993,14 @@ def renew_gateway() -> None:
         compose("up", "-d", "--force-recreate", "--no-deps", "gateway")
 
 
-def refuse_beside_accounts() -> None:
+def live_accounts() -> list[str]:
     """Accounts that ./accounts made from this family's bots: the same Signal numbers and Routines, once more."""
-    if live := [name for name, notes in account_notes().items() if notes.get("from_family")
-                and not parse_env(env_lines()).get(env_key("HOLD", name))]:
+    env = parse_env(env_lines())
+    return [name for name, notes in account_notes().items() if notes.get("from_family") and not env.get(env_key("HOLD", name))]
+
+
+def refuse_beside_accounts() -> None:
+    if live := live_accounts():
         die(f"the separate accounts made from this family are live on this machine ({', '.join(live)}). Switch them off first,\n"
             "so that no Signal number and no Routine is used twice: ./accounts backup --final")
 
@@ -1525,7 +1529,14 @@ def cmd_status(_: argparse.Namespace) -> None:
     if again := finish_restore():
         say(f"\nA restore was cut off here, so Hermes stays off. Run it again: {again}")
     elif held(env):
-        say(f"\nOn hold: this copy is not live yet, so Signal and Routines are off. `{CMD} go-live` turns them on.")
+        if live := live_accounts():
+            say(f"\nOn hold, so Signal and Routines are off here. What is live are the separate accounts ({', '.join(live)}): `./accounts status`.\n"
+                "They don't need this copy of the shared family.")
+            if running_services():
+                say(f"To switch it off{' in the VM (sudo hermes-vm login)' if env.get('BIND_IP') == VM_ADDRESS else ''}:\n"
+                    f"    cd {shlex.quote(str(ROOT))} && docker compose down")
+        else:
+            say(f"\nOn hold: this copy is not live yet, so Signal and Routines are off. `{CMD} go-live` turns them on.")
     say_vm_address(env)
 
 
@@ -2631,6 +2642,14 @@ def of_accounts(env: dict[str, str]) -> dict[str, str]:
     return {key: value for key, value in env.items() if names and (key in own or key.startswith("PHONE_"))}
 
 
+def of_other_accounts(theirs: dict[str, str], ours: dict[str, str]) -> list[str]:
+    """What a backup's .env says about separate accounts that were in that folder. Their data is not in it, so these lines stay
+    out: a port alone would pass for an account here. But the passwords are the shared family's too, and the list of people is
+    worth having, as long as there is none here (`ours`: the lines of the accounts that are here)."""
+    lines = [key for key in of_accounts(theirs) if not key.startswith(("LOGIN_PASSWORD_", "PHONE_"))]
+    return [*lines, *(key for key in theirs if ours and key.startswith("PHONE_"))]
+
+
 # --- restore -------------------------------------------------------------------
 
 
@@ -2824,7 +2843,8 @@ def cmd_restore(args: argparse.Namespace) -> None:
         known = {k: v for k, v in mine.items() if v}
         mine |= fit_addresses(known) | fit_ports(known)
         mine["STACK_ID"] = env["STACK_ID"] if installed and "STACK_ID" in env else secrets.token_hex(16)
-        settings = {**dict.fromkeys(MACHINE_KEYS), **mine, **settings, **of_accounts(env)}
+        accounts = of_accounts(env)
+        settings = {**dict.fromkeys(MACHINE_KEYS), **mine, **settings, **dict.fromkeys(of_other_accounts(theirs, accounts)), **accounts}
     before = (ENV_FILE.read_text(encoding="utf-8"), FAMILY_FILE.read_text(encoding="utf-8")) if ENV_FILE.exists() else None
 
     def use_settings() -> None:

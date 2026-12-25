@@ -35,6 +35,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -280,6 +281,12 @@ def use(name: str) -> dict[str, str]:
                                                    *contents.values()]).encode()).hexdigest()[:16]})
     family.RESTORED_FILE = STATE / f"{name}.json"
     return read_env()
+
+
+def use_family() -> None:
+    """The way back from use(): what family.py does is about the shared stack of this folder again."""
+    ACCOUNT.clear()
+    family.RESTORED_FILE = ROOT / "restored.json"
 
 
 def prepare(names: list[str], ports: dict[str, str] | None = None) -> None:
@@ -1649,6 +1656,15 @@ def global_settings(theirs: dict[str, str], their_family: dict, names: list[str]
         write_members([*here, *lacking])
 
 
+def family_off() -> None:
+    """The shared family's copy in this folder, where it is on hold, such as after a trial: once its bots have accounts it only
+    takes up memory, and a look at what runs here, or a backup, could mistake it for what is in use."""
+    use_family()
+    if held(read_env()) and running_services("hermes-family") and not other_folder("com.docker.compose.project=hermes-family"):
+        compose("down", check=False)
+        say("  The shared family's copy in this folder was on hold, and its bots are accounts now. So it is off.")
+
+
 def refuse_foreign(names) -> None:
     for name in names:
         if folder := from_another_folder(name):
@@ -1858,6 +1874,8 @@ def cmd_restore(args: argparse.Namespace) -> None:
     if tasks:
         say(f"  The task board that all bots shared ({tasks} task{'s' * (tasks != 1)}) " + (
             "is in the hub's account now" if "hub" in names else "stays behind, in the backup"))
+    if split:
+        family_off()
     say("")
     failed = apply_all(names)
     say("")
@@ -1929,7 +1947,7 @@ def cmd_go_live(args: argparse.Namespace) -> None:
         tell_after_split(names)
         sys.exit(0 if ok else 1)
     split = any(notes(name).get("split") and not notes(name).get("final_backup") for name in waiting)  # else they come back
-    ACCOUNT.clear()
+    use_family()
     from_family = any(notes(name).get("from_family") for name in waiting)
     if from_family and "gateway" in running_services("hermes-family") and not held(read_env()) and not args.force:
         die("the shared family stack is still on here, with the same bots. Switch it off with a final backup and restore that,\n"
@@ -1950,6 +1968,8 @@ def cmd_go_live(args: argparse.Namespace) -> None:
                 die(f"Hermes still answers on the other machine ({url}). " + STILL_ON.format(back_up=back_up))
         if not all(final.values()) and (first.get("manifest") or first.get("final_backup")):
             confirm_takeover(next(notes(name) for name in waiting if not final[name]), back_up)
+    if from_family:
+        family_off()
     for name in waiting:
         say(f"\n{name}: turning everything on...")
         use(name)
@@ -1969,18 +1989,25 @@ def cmd_go_live(args: argparse.Namespace) -> None:
     say(f"\nLive: {', '.join(waiting)}" + ("." if ok else ", with the problems above."))
     if first.get("manifest"):
         only = only if len(own_accounts()) > 1 else ""
-        back = "`sudo hermes-vm backup --final`" if settings().get("BIND_IP") == VM_ADDRESS and not only else f"`{CMD} backup {only}--final` here"
+        use_family()
+        in_vm, folder, beside = settings().get("BIND_IP") == VM_ADDRESS, settings().get("DATA_DIR"), "ADMIN_PASSWORD" in settings()
+        copy = beside and held(read_env()) and not switched_off()  # the shared stack in this folder came from the old machine, and never went live
+        back = "`sudo hermes-vm backup --final`" if in_vm and not only else f"`{CMD} backup {only}--final` here"
+        shared = "`./family go-live`\non the old machine" if copy or not beside else "`sudo hermes-vm family go-live`" if in_vm else "`./family go-live`\nhere"
         say(f"The way back: {back}, which also keeps {f'{only}off here' if only else 'these accounts off'}, then " + (
-            "`./family go-live` where the shared stack\nis. It can't take along what was said here since." if split else
+            f"{shared}. It can't take along what was said here since." if split else
             f"`{CMD} go-live{f' {only}'.rstrip()}` on the old\nmachine. To take along what was said here, restore that file there before you go live."))
-        keep, holds = "Keep {} for a week or two. After that delete it, because it still holds everybody's keys and chats", "The same goes for the files in backups/."
-        if split and "ADMIN_PASSWORD" in settings():  # it is in this very folder
-            folder = settings().get("DATA_DIR")
-            say(keep.format("the shared stack") + ":\n    docker compose down -v" + (
-                f"\n    sudo rm -r {' '.join(f'{folder}/{part}' for part in family.DATA_FOLDERS)}" if folder else "") + "\n" + holds)
+        keep, holds = "Keep {} for a week or two. After that delete it{}, because it still holds\neverybody's keys and chats", "The same goes for the files in backups/."
+        there = " in the VM (sudo hermes-vm login)" if in_vm else ""
+        delete = f":\n    cd {shlex.quote(str(ROOT))} && docker compose down -v" + (
+            f"\n    sudo rm -r {' '.join(shlex.quote(f'{folder}/{part}') for part in family.DATA_FOLDERS)}" if folder else "")
+        if split and beside and not copy:
+            say(f"{keep.format('the shared stack', there)}{delete}\n{holds}")
         else:
-            say(keep.format("the old copy") + ":\n" + ("`docker compose down -v`" if split else "`./accounts delete NAME` for each account")
-                + f" in its folder, then the folder itself. {holds}")
+            say(keep.format("the old copy, where the backup was made,", "") + ":\n" + (
+                "`docker compose down -v`" if split else "`./accounts delete NAME` for each account") + f" in its folder there, then that folder. {holds}")
+        if from_family and copy and DATA_VOLUME in text(docker("volume", "ls", "-q", answers=True)).split():
+            say(f"The shared family's copy in this folder isn't needed any more, and it holds the same keys and chats.\nTo delete it{there}{delete}")
     tell_after_split(names)
     if split and not people():
         say(f"\nSo that people can write to each other's bots over Signal: {CMD} signal status")

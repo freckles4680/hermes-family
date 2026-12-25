@@ -422,7 +422,8 @@ other devices reach. Write the machine's address there, or make [https addresses
 Everybody's bot becomes the main bot of their account, with its chats, memory, skills, files, Routines, Signal number,
 and its browser's logins and downloads. It asks whether the hub becomes an account too, and whose the bots are that were
 made in the Webapp. As with every move it all starts on hold, so you can look first; until you go live, `./family
-go-live` brings the shared family back as it was.
+go-live` brings the shared family back as it was. (On another machine, a trial copy of the shared family may be in the
+folder already. It is switched off when the accounts come in.)
 
 - API keys were the same for everybody and stay so: each account has a copy. Give an account its own in its Webapp.
 - One **web sign-in** for a model (made in a browser, not an API key) can't stay shared: it renews itself, and the first
@@ -838,9 +839,10 @@ scripted tool calls:
   and `go-live` on 1.1.1. There, `update --sandboxes` onto a newer real sandbox image: the browsers' cookies, the
   downloads and the files were still there.
 - Separate accounts on Hermes 1.0.0 and 1.1.1, with a stand-in model:
-  - From nothing, and from backups of the shared family: in the same folder, on an empty second machine, and with the one
-    line over SSH. Every bot's chats, files, Routines and browser logins compared with the backup, an old chat going on in
-    a real browser, and the way back to the shared family.
+  - From nothing, and from backups of the shared family: in the same folder, on an empty second machine, with the one
+    line over SSH, and over a trial copy that the version before this one had made. Every bot's chats, files, Routines
+    and browser logins compared with the backup, an old chat going on in a real browser, and the way back to the shared
+    family.
   - From inside an account: the internet, the model server and an allowed address reached; the other accounts, this
     machine on all its addresses, the home network and Tailscale's range not, and with `lan` only the home network.
   - `backup`, `restore` over live accounts, `update` (1.0.0 to 1.1.1), `go-live`, `delete`, for all accounts and for one;

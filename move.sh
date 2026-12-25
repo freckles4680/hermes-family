@@ -50,22 +50,24 @@ done | sort -u | while IFS= read -r file; do
 	echo "$stamp|$((size))|$file|$label"
 done'
 
-# The folder of the shared Hermes or of the separate accounts on a machine: what is on comes first.
-FOLDERS='
-folder() { docker ps $1 --filter "label=$2" --format "{{.Label \"com.docker.compose.project.working_dir\"}}" 2>/dev/null | head -n 1; }
-shared=com.docker.compose.project=hermes-family accounts=hermes.setup
-folders() { folder "" $shared; folder "" $accounts; folder -a $shared; folder -a $accounts; }'
+# The shared Hermes and the separate accounts on a machine, as family or accounts|folder|... What is live comes first, then
+# what is on hold, such as a trial copy beside it, then what is off.
+FOUND='
+list() { docker ps $1 --filter "label=$2" --format "$3|{{.Label \"com.docker.compose.project.working_dir\"}}|{{.Label \"com.docker.compose.service\"}}|{{.Label \"com.docker.compose.project.config_files\"}}" 2>/dev/null | grep "|gateway|"; }
+both() { list "$1" com.docker.compose.project=hermes-family family; list "$1" hermes.setup accounts; }
+on() { both "" | grep -v compose.hold; both ""; }
+folder() { { on; both -a; } | sed -n 1p | cut -d"|" -f2; }'
 
 # On the old machine: where hermes-family is, whether its code knows `backup --final`, whether this user may use Docker,
 # and which command makes the backup there: ./family, or ./accounts when it is separate accounts that run there.
-LOOK=$FOLDERS'
+LOOK=$FOUND'
 PATH=$PATH:/usr/local/bin
 docker=no; ! docker ps >/dev/null 2>&1 || docker=yes
-for dir in "$@" "$(folders | head -n 1)" \
+for dir in "$@" "$(folder)" \
 		"$HOME/hermes-family" /srv/hermes-family /opt/hermes-family /mnt/*/hermes-family /media/*/hermes-family; do
 	[ -f "$dir/scripts/family.py" ] || continue
 	new=no; ! grep -q -e --final "$dir/scripts/family.py" || new=yes
-	kind=family; [ ! -d "$dir/state" ] || [ -n "$(folder "" $shared)" ] || kind=accounts
+	kind=family; [ ! -d "$dir/state" ] || case $(on | sed -n 1p) in family*) ;; *) kind=accounts ;; esac
 	echo "found|$docker|$new|$kind|$dir"
 	break
 done'
@@ -228,8 +230,8 @@ main() {
 	trap "rm -rf '$work'" EXIT
 
 	# Where: beside a stack that is already here, or in a new directory.
-	dir=$(sh -c "$FOLDERS
-		folders" | head -n 1)
+	dir=$(sh -c "$FOUND
+		folder")
 	[ -f "$dir/scripts/family.py" ] || dir=/srv/hermes-family
 	[ -d "$dir" ] || { [ -w /srv ] || dir=$HOME/hermes-family; }
 	dir=${to:-$dir}
@@ -277,9 +279,15 @@ main() {
 	*) [ -n "$tool" ] || choose_tool ;;
 	esac
 	if [ -f "$dir/scripts/family.py" ]; then
-		code=$tool.py # what knows how to do it
-		grep -q -s -e --final "$dir/scripts/$code" ||
-			die "$dir has an older hermes-family. Update it first: cd $dir && git stash && git pull && git stash pop"
+		knows() { grep -q -s -e --final "$dir/scripts/$tool.py"; } # whether the code that is there can do it
+		if ! knows && [ -z "$yes" ]; then
+			say
+			ask "$dir has an older version of hermes-family. Get the new one? Your settings stay (y/n)" y
+			case $answer in [yY]*) git -C "$dir" pull -q --ff-only --autostash </dev/null || true ;; esac
+		fi
+		[ -z "$(git -C "$dir" ls-files -u 2>/dev/null)" ] ||
+			die "your own changes and the new version are about the same lines. Choose between them first: cd $dir && git status"
+		knows || die "$dir has an older hermes-family. Update it first: cd $dir && git stash && git pull && git stash pop"
 	elif [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
 		die "$dir is not empty and is not hermes-family. Choose another directory."
 	else
