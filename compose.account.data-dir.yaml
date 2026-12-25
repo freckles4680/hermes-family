@@ -1,0 +1,12 @@
+# Keeps the accounts' data in a folder of this machine (ACCOUNTS_DIR in .env, one folder in it for each account) instead of
+# in Docker's own storage. `./accounts restore` chooses that on a new machine. Don't turn it on for accounts that already
+# have data: they would start empty.
+#
+# The folder has to be on a Linux disk (ext4, xfs, btrfs, ...), not a network share or a USB drive formatted for Windows.
+volumes:
+  hermes-data:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${ACCOUNT_DATA:?start this through ./accounts}/hermes-data"}
+  signal-data:
+    driver: local
+    driver_opts: {type: none, o: bind, device: "${ACCOUNT_DATA:?start this through ./accounts}/signal-data"}

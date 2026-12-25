@@ -27,6 +27,19 @@ one script.
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
+There are two ways to run it, from the same folder:
+
+| | One shared Hermes: `./family` | [Separate accounts](#separate-accounts): `./accounts` |
+|---|---|---|
+| What runs | one Hermes with a hub and a bot for each person | a Hermes for each person, each in its own container |
+| Who sees what | whoever has a family login can open every bot, its chats and the stored keys | nobody gets into another account, not even through a bot |
+| Somebody else's bot | switch to it in the Webapp | write to it [over Signal](#writing-to-each-others-bots) |
+| The bots | can message each other | know nothing of the other accounts |
+| Making more bots | they land in one list for everybody | everybody makes their own |
+| Address | one for the family | one for each account |
+
+The rest of this page is about the shared one, except where it says otherwise.
+
 ## Quick start
 
 You need Docker with the Compose plugin, and roughly 8 GB of RAM plus 15 GB of disk. That is all.
@@ -223,8 +236,10 @@ accounts in its own volume. One daemon serves any number of accounts, one per bo
   scheduled job the bot made to start or check its own signal-cli.
 - **Who the bot answers.** `link` and `import` set `SIGNAL_ALLOWED_USERS` to the account's own number when
   the bot has no list yet: on a phone you also use yourself, the bot answers only your Note to Self, never
-  your contacts. Add other numbers (comma-separated) in the Webapp under Settings > Messaging. A linked
-  device receives *everything* sent to that number, so a separate number just for the bot is cleaner.
+  your contacts. To let others write to it, use a group (next point). If the number is the bot's own, you can
+  add their numbers in the Webapp instead (Settings > Messaging, comma-separated); on your own number, the bot
+  would then answer what they write to *you*. A linked device receives *everything* sent to that number, so a
+  separate number just for the bot is cleaner.
 - **Groups.** A bot ignores Signal groups until you allow them. `./family signal groups` (or
   `./family signal groups wife`) lists the groups each bot's account is in, with their IDs, and marks the
   ones it answers in and its home channel. For a new group, add the bot's number to it in the Signal app
@@ -245,6 +260,185 @@ accounts in its own volume. One daemon serves any number of accounts, one per bo
 - To let bots use the A2A tools from Signal chats too, add `"signal"` to `messaging_platforms` in
   `family.toml`.
 
+## Separate accounts
+
+`./accounts` gives everybody a Hermes of their own: the plain official image in its own container, with its own agents,
+chats, memory, files, keys, browser, password and address. Accounts share nothing and can't reach each other. A bot for
+the whole household can be one more account, `hub`. It uses the same `family.toml` and `.env` as `./family`. (In Windows
+PowerShell it is `.\accounts.ps1`.)
+
+Have a shared family already? [Give everybody's bot an account](#from-the-shared-family-to-accounts). From nothing
+([get the code](#quick-start) first):
+
+**1. Say who gets an account.**
+
+```bash
+./accounts init
+```
+
+**2. Choose the model and the address** in `.env`. `MODEL_BASE_URL`, `MODEL_NAME` and `MODEL_API_KEY` count for every
+account; a name behind one makes it count for that account only, such as `MODEL_NAME_WIFE=a-bigger-model`. Left empty,
+everybody chooses a model in their own Webapp. `BIND_IP` is the address of this machine that the accounts listen on;
+left empty, only the machine itself can open them.
+
+**3. Start them.** The first time downloads Hermes (1.7 GB, which take 7 GB on the disk). An account uses about 0.5 GB
+of memory, and 1 GB or more while its browser is open.
+
+```bash
+./accounts apply
+```
+
+**4. Hand out the logins.**
+
+```bash
+./accounts logins
+```
+
+On these plain `http://` addresses, other devices don't get to see a bot's live Screen, and one browser stays signed in to
+one account at a time, because browsers don't tell ports apart. [An https address for each
+account](#an-https-address-for-each-account) solves both.
+
+| Task | Command |
+|---|---|
+| Add an account | `./accounts init`, then `./accounts apply NAME` |
+| After a change in `family.toml` or `.env` | `./accounts apply` |
+| See what runs, and where | `./accounts status` |
+| Check every moving part | `./accounts check`, or `./accounts check NAME` |
+| Move to the newest Hermes | `./accounts backup`, then `./accounts update` (or one account first: `./accounts update NAME`) |
+| Back up | `./accounts backup`, or `./accounts backup NAME` |
+| Restore a backup, or one account from it | `./accounts restore FILE [NAME]` |
+| Let an account reach one address at home | `./accounts allow NAME 192.168.1.20:8123` (`--remove` takes it away; `lan` instead of an address opens the home network, except for this machine) |
+| See who can write to whose bot | `./accounts signal status` |
+| Look at an account's log | `./accounts compose NAME logs gateway` |
+| Delete an account with everything in it | `./accounts delete NAME` |
+
+Good to know:
+
+- **As many bots as they like.** Everybody makes their own in their Webapp. The bots of one account work in the same
+  container: they can read each other's files and keys, but nothing of another account.
+- **Where a bot works.** Its terminal, files, code, browser and [live Screen](#what-apply-sets-up) are in the account's
+  container, next to Hermes itself. It is not root there and has no `apt`; it installs software under `/opt/data`
+  (Python packages in a venv, `npm install -g --prefix /opt/data/.local`), where it stays through updates.
+- **Bots don't ask before they run a command**, because they only reach their own account, and because a Routine has
+  nobody to ask. They could still damage their own account's data, so make backups. To be asked, set
+  `approvals = "smart"` under `[defaults]` in `family.toml` and run `apply`; Routines then refuse risky commands. If
+  somebody else asked for it over Signal, it waits five minutes for the bot's owner: their Webapp marks the chat with an
+  orange dot.
+- **The firewall.** An account reaches the internet, the model server and what you `allow`. It doesn't reach your home
+  network, your Tailscale machines, this machine or the other accounts.
+- **Passwords** are changed in `.env` (`LOGIN_PASSWORD_NAME`), then `apply`. They can't be changed in the Webapp, so
+  nobody locks themselves out.
+- **Hermes stopped in the Webapp?** That takes the Webapp away too. Hermes starts again by itself after five minutes.
+- **After a reboot or a power cut** the accounts come back by themselves. If Docker itself crashed, they stay off:
+  `./accounts apply` starts them.
+- `ACCOUNT_MEMORY` in `.env` is the most memory one account may use (6 GB by default).
+
+### Writing to each other's bots
+
+Everybody can only sign in to their own Webapp. To write to somebody else's bot, use Signal, on any phone and also from
+people without an account, such as grandparents. First everybody's own number:
+
+```bash
+./accounts signal people
+```
+
+Then give each bot a number. There are two ways:
+
+- **A number of its own** is the better one: everybody saves it as a contact and simply writes to the bot. Any number
+  works that can get one SMS or call, such as a prepaid SIM. If a phone uses Signal with that number already, use
+  `./accounts signal link NAME` instead.
+
+  ```bash
+  ./accounts signal register NAME +15550100123
+  ```
+
+- **Its owner's own number**, linked with a QR code like a computer. The owner then writes to the bot in Note to Self,
+  and everybody else in a Signal group that is made for the bot: it answers everything that is written there, and never
+  a private message to the owner. But everything that the bot runs can then read all of the owner's messages and write in
+  the owner's name, also when a web page or a mail has tricked it: signal-cli, the program in between, asks nobody for a
+  password. The owner can take that right back on the phone: Settings > Linked devices, remove "Hermes".
+
+  ```bash
+  ./accounts signal link NAME
+  ```
+
+  It offers to make the group. `./accounts signal group NAME` does that later, or invites once more who is missing.
+  Everybody has to accept the invitation on their phone.
+
+`./accounts signal status` shows who can write to which bot. At first that is everybody with a number; to change it, add
+`messages_from = ["wife"]` to a member in `family.toml` (or `[]` for nobody) and run `apply`.
+
+- **What others get out of a bot.** It is told to keep its owner's things private, and to do nothing of the owner's for
+  somebody else without asking the owner. That is an instruction, not a wall: whoever can write to a bot can ask it for
+  anything it knows or can do. For everyone's questions, a `hub` account that holds nobody's private things is safer.
+- **The owner can read along**: these chats are in their Webapp.
+- Others can use `/new` (if it asks back, the answer is `/approve`), `/stop`, `/retry`, `/status` and `/help` in
+  their chat, and no other command, such as `/model`. In a group, the bot keeps a chat of its own with each of them.
+- Somebody who isn't on the list gets no answer. On a bot with its own number, the owner gets a note about each of them
+  once. Add the person with `./accounts signal people`, not the way the note says.
+- Signal can't find somebody by their number? On their phone: Settings > Privacy > Phone Number > Who can find me by my
+  number > Everybody. Then `./accounts apply`.
+- People and groups that were added by hand in the Webapp stay as long as the bot keeps its number. `signal status`
+  lists these people too.
+- Without a phone number for the bot, Telegram works too: `./accounts compose NAME exec -u hermes gateway hermes gateway
+  setup`. Chats with Telegram bots aren't end-to-end encrypted.
+
+### An https address for each account
+
+A bot's [live Screen](#what-apply-sets-up) needs `https://`, and so do the microphone and notifications on phones. (To see
+the Screen, right-click the bot in the Webapp's Bots list, or press and hold on a phone, then Open Screen.) With
+Tailscale, every account gets a name of its own; `./accounts check` prints the steps with the right addresses:
+
+1. In the [Tailscale console](https://login.tailscale.com/admin/services): Advertise > Define a Service, name
+   `hermes-NAME`, port 443. (The machine needs a [tag](https://tailscale.com/kb/1068/tags) to offer services.)
+2. On this machine: `sudo tailscale serve --service=svc:hermes-NAME --https=443 http://ADDRESS:PORT`
+3. In the console, open `hermes-NAME` and approve this machine.
+
+Two accounts on one name with different ports don't work: a browser would mix up their sign-ins. An address that the
+shared family had leads nowhere after the change. `go-live` prints how to take it away; or give it to one of the accounts,
+with its old name in step 2.
+
+### From the shared family to accounts
+
+On the same machine:
+
+```bash
+./family backup --final
+```
+
+```bash
+./accounts restore backups/hermes-family-DATE-TIME.tar
+```
+
+```bash
+./accounts go-live
+```
+
+To another machine, take [the one line](#moving-to-another-machine) and choose `2) as separate accounts`.
+
+Is `BIND_IP` in `.env` empty? Then the shared family is open on every address of the machine, but an account on none that
+other devices reach. Write the machine's address there, or make [https addresses](#an-https-address-for-each-account).
+
+Everybody's bot becomes the main bot of their account, with its chats, memory, skills, files, Routines, Signal number,
+and its browser's logins and downloads. It asks whether the hub becomes an account too, and whose the bots are that were
+made in the Webapp. As with every move it all starts on hold, so you can look first; until you go live, `./family
+go-live` brings the shared family back as it was.
+
+- API keys were the same for everybody and stay so: each account has a copy. Give an account its own in its Webapp.
+- One **web sign-in** for a model (made in a browser, not an API key) can't stay shared: it renews itself, and the first
+  renewal can end it for the others. `go-live` says who has to sign in again.
+- The files of a bot's sandbox are in its folder now, `/workspace` in `workspace` and `/root` in `home`. Its notes,
+  scripts, Routines and projects are changed to the new places, and it is told about the move.
+- Not taken along: group chats between bots, and software that a bot installed outside `/root` and `/workspace`. Python
+  environments (venvs) come along but don't work in a new place, so the bot has to make them again. Tasks on the shared
+  task board go to the hub's account.
+
+Moving accounts to another machine works like [moving the family](#moving-to-another-machine), with `./accounts` instead
+of `./family`. The one line knows an accounts backup when it sees one.
+
+One account can also move alone: `./accounts backup NAME --final` switches off only that one, and the others go on without
+it. They can follow later, into the same folder on the new machine.
+
 ## Updating
 
 The stack runs the official images as published, so updating is pulling newer ones. Get the latest
@@ -263,8 +457,20 @@ git pull
 ```
 
 `backup` is optional but worth it before a major version: Hermes migrates its settings on first start.
-`git pull` never touches your `.env` or backups. If you edited `family.toml`, git keeps your edits and
-tells you if they clash with a change here.
+`git pull` never touches your `.env` or backups. It stops if you edited `family.toml` (`init` does too) and
+the file has changed here as well. Then put your edits aside, pull, and put them back on top:
+
+```bash
+git stash
+```
+
+```bash
+git pull
+```
+
+```bash
+git stash pop
+```
 
 To pin a version instead of following `latest`, set `HERMES_TAG` in `.env` (for example a released version
 number) and run `update`. Hermes migrates its own config on start and backs it up first. `update` also
@@ -305,7 +511,8 @@ On the new machine (Linux, with Docker, its Compose plugin and git):
 bash <(curl -fsSL https://raw.githubusercontent.com/freckles4680/hermes-family/main/move.sh)
 ```
 
-It asks which backup and which directory, gets the code, brings everything back and ends with
+It asks which backup and which directory, and whether everybody should get [an account of their
+own](#separate-accounts) from now on. Then it gets the code, brings everything back and ends with
 [the checklist](#the-checklist). The backup can be a file on this machine, or one it fetches from the old
 machine over SSH. The copy starts **on hold**: Signal, every other messaging app, Routines and chat timers
 stay off, because the old machine may still be running them, and messages that still waited for a bot are not
@@ -358,7 +565,8 @@ Good to know:
   checklist names them. If you go live without a final backup, the service may ask you to sign in again.
 - The new machine can be a [virtual machine](#in-a-virtual-machine-of-its-own).
 - Without questions, for a script: `move.sh --from FILE --to DIRECTORY --yes`, where FILE can be
-  `user@machine:/path/to/file`.
+  `user@machine:/path/to/file`. For separate accounts add `--separate`, for each bot made in the Webapp
+  `--give BOT=NAME` (or `BOT=-` to leave it behind), and `--hub leave` to leave the hub behind.
 - On Windows, clone this repository and run `.\family.ps1 restore FILE` in it.
 
 ### In a virtual machine of its own
@@ -389,7 +597,7 @@ Hermes](#moving-to-another-machine) into it, in the same steps as above but type
 |---|---|
 | `sudo hermes-vm move` | the one line, in the VM: first `t` for a trial, later `f` for the final backup. With a FILE behind it: from a backup on this machine |
 | `sudo hermes-vm check` | does it all work: the VM, what it reaches and what it doesn't, the https address. It prints the next step |
-| `sudo hermes-vm family go-live` | any `./family` command in the VM |
+| `sudo hermes-vm family go-live` | any `./family` command in the VM. With [separate accounts](#separate-accounts): `sudo hermes-vm accounts go-live`, and so on |
 | `sudo hermes-vm backup` | make a backup in the VM and bring it out, to the folder you are in or the one you name |
 | `sudo hermes-vm allow 192.168.1.20:8123 "Home Assistant"` | let the VM reach one more address; `block` takes it away again |
 | `sudo hermes-vm login` | a terminal in the VM. Hermes is in `~/hermes-family` there, and everything else in this README works as before, such as [updating](#updating) |
@@ -397,16 +605,20 @@ Hermes](#moving-to-another-machine) into it, in the same steps as above but type
 
 - **Tailscale goes on the machine, not in the VM**, in version 1.92 or newer. There the firewall sees where traffic
   really goes; from inside the VM it would all be one encrypted stream. `sudo hermes-vm check` prints the
-  `tailscale serve` command for the family's https address, or says where to find it.
+  `tailscale serve` command for the family's https address, or for each account's, or says where to find it.
+- With separate accounts there are two firewalls: `./accounts allow` opens an address for one account, and
+  `sudo hermes-vm allow` for the VM. An address at home needs both.
 - Hermes in the VM can only be opened from the machine itself (and through Tailscale there). That goes for the admin
   Webapp too: `sudo tailscale serve --bg --https=8444 http://10.77.0.2:9120` puts it on
   `https://<the machine's Tailscale name>:8444`.
 - What anyone on the internet can open, the VM can too. That includes your router's public address: some routers show
   their settings page there to devices at home, so give the router a good password.
 - Keep a backup outside the VM. If the VM is ever lost or broken into: `sudo hermes-vm delete`, download `vm.py` again,
-  `sudo python3 vm.py create`, `sudo hermes-vm move FILE` and `sudo hermes-vm family go-live`.
+  `sudo python3 vm.py create`, `sudo hermes-vm move FILE` and `sudo hermes-vm family go-live` (separate accounts:
+  `sudo hermes-vm accounts go-live`).
 - Going back: `sudo hermes-vm backup --final` switches Hermes in the VM off and brings the file out. Then
-  `./family restore FILE` and `./family go-live` in the old folder.
+  `./family restore FILE` and `./family go-live` in the old folder. (Separate accounts: `./accounts restore FILE` and
+  `./accounts go-live`.)
 - To update `hermes-vm` and its firewall, download `vm.py` again and run `sudo python3 vm.py create`. It keeps an
   existing VM and what runs in it.
 - The VM installs Ubuntu's security updates by itself; the machine under it needs its own.
@@ -433,8 +645,9 @@ the backup. They don't say which machine they are from, so what you restore from
 the way.
 
 Without a backup, `init` + `hermes setup` + `apply` gives you the same family with empty memories.
-`docker compose down -v` deletes everything, including all bots' memory and chats; on a machine that was set up
-from a backup, delete the `data/` folder too, because that is where it all is.
+`docker compose down -v` deletes everything, including all bots' memory and chats. On a machine that was set up
+from a backup it is all in the `data/` folder, so delete what is in there too, except `data/accounts`: that has the
+[separate accounts](#separate-accounts), if there are any.
 
 ### The checklist
 
@@ -464,6 +677,8 @@ anyone.
 The goal: a bot that is tricked by a web page or a message should be stuck in its own sandbox, and even a
 fully compromised gateway should have a hard time reaching the machine underneath. One known gap: the
 [browser tool](#the-browser-tool-is-not-confined).
+
+This is about the shared Hermes. [Separate accounts](#with-separate-accounts) have a simpler wall, around each account.
 
 **What is in place**
 
@@ -524,7 +739,7 @@ fully compromised gateway should have a hard time reaching the machine underneat
   door refuses requests that name another profile. But Hermes itself states that a per-profile dashboard
   is a convenience, not a tenant boundary: a determined member who is already signed in could craft
   requests that reach a sibling's data. Bots' own tools *are* separated (different containers), except for the browser tool. For hard
-  separation between people, Hermes's answer is one instance per person, which is a different design.
+  separation between people, Hermes's answer is one instance per person: [separate accounts](#separate-accounts).
 - **The family Webapp (port 9121) has no separation between people.** Any member login there reaches
   every bot, including watching and taking over its browser, and its settings, including revealing the
   stored API keys. Inside the Webapp everyone appears as the
@@ -541,6 +756,28 @@ fully compromised gateway should have a hard time reaching the machine underneat
   require), put a VPN such as Tailscale in front rather than port forwarding.
 - **API keys are shared by default**, because member profiles start as a copy of the hub's.
 - Keep `.env` and `backups/` private. Both are git-ignored.
+
+### With separate accounts
+
+- **The wall is around the account**, not around each bot. Hermes and its bots work in one container with an ordinary
+  user, no way to become root (`no-new-privileges`, and six capabilities that only Hermes's own start uses) and limits
+  on memory and processes. The container is not privileged, and has no Docker socket and no data but the account's own.
+  So the browser tool, MCP servers and plugins, which run inside Hermes, stay in the account too.
+- **The firewall** is in the network that all containers of the account live in, and nothing in the account can change
+  it: Hermes has no right to, and it doesn't run while the rules are off. Only the Webapp's port is open from outside.
+  Even with `lan` an account doesn't reach this machine, Tailscale or other networks than the one at home.
+- **The sign-in** can't be changed or switched off in Hermes's settings, by a person or a bot. After ten tries in a
+  minute from one address it refuses more. A bot that runs hostile code could still get into the Webapp of its own
+  account, because it is the same user in the same container.
+- **Signal:** everything that runs in an account can use the account's Signal number. (In the shared family, sandboxes
+  can't; only the browser tool, MCP servers and plugins can.) So better give a bot a number of its own than a person's.
+  Hostile code could even copy the number's keys and use them elsewhere. So after a break-in, remove "Hermes" on the phone
+  under Linked devices, or register the bot's own number again (`./accounts signal register`).
+- What a bot can do, it does without asking (`approvals`), as its owner. If a web page or a message tricks it, that
+  reaches everything in this one account: chats, files, keys, and the sites its browser is signed in to.
+- All accounts share this machine's kernel. A second wall is [a virtual machine](#in-a-virtual-machine-of-its-own)
+  around all of them.
+- `.env` holds every account's password, so whoever runs this machine can get into all of them.
 
 ## What was tested
 
@@ -597,12 +834,37 @@ scripted tool calls:
   - The whole test family in the VM: restored from a backup, `go-live` (refused while the old machine answers), a chat
     that reaches the model server, a bot's screen and browser logins, `backup` and `backup --final`, and everything
     coming back by itself after the machine was cut off in the middle of a restore.
+- `./family update` from Hermes 1.0.0 to 1.1.1 with the real images, then a chat, `check`, a backup, a restore over it
+  and `go-live` on 1.1.1. There, `update --sandboxes` onto a newer real sandbox image: the browsers' cookies, the
+  downloads and the files were still there.
+- Separate accounts on Hermes 1.0.0 and 1.1.1, with a stand-in model:
+  - From nothing, and from backups of the shared family: in the same folder, on an empty second machine, and with the one
+    line over SSH. Every bot's chats, files, Routines and browser logins compared with the backup, an old chat going on in
+    a real browser, and the way back to the shared family.
+  - From inside an account: the internet, the model server and an allowed address reached; the other accounts, this
+    machine on all its addresses, the home network and Tailscale's range not, and with `lan` only the home network.
+  - `backup`, `restore` over live accounts, `update` (1.0.0 to 1.1.1), `go-live`, `delete`, for all accounts and for one;
+    one account moving alone, and the others following into the same folder. A restore that was stopped with Ctrl+C, whose
+    helper container died, or that a power cut ended halfway: either everything as before, or the account stays off until
+    the same command has finished the job.
+  - Coming back by themselves after a reboot, a power cut, a restart of Docker, a crash of the firewall's container, and
+    Hermes being stopped in the Webapp.
+  - People writing to each other's bots, against a stand-in for Signal's servers and everybody's phones: bots with their
+    own number and with a group on the owner's number, files in both directions, a stranger and somebody taken off the
+    list without an answer, the owner's commands refused to others, and a person with a new number. The real signal-cli
+    only as far as it gets without Signal's servers.
+  - A bot's live Screen in the Webapp over `https://` (from a stand-in for Tailscale), with taking over and handing back,
+    in a desktop browser and an emulated phone.
+  - The whole way with `hermes-vm`, with a container in the place of the VM: trial, final backup, `go-live`, Signal,
+    `check`, `allow` and `backup`.
+  - `accounts` and `accounts.ps1` without Python; `accounts.ps1` in PowerShell on Linux.
 
 Not tested: a real model provider; a move between two real machines; `vm.py` with real KVM, on Debian or on CasaOS;
-Tailscale against its real servers (the https steps were checked with stand-in answers); watching a screen through the
-admin Webapp; `update` pulling real new images; a connected messaging account, so linking, moving or going live with a
-real Signal account (Signal's servers were out of reach) or Telegram; `family.ps1` on a real Windows; Docker Desktop
-on Windows or macOS; the Sysbox variant; sandbox internet access (the test environment had none).
+separate accounts inside the VM that `vm.py` makes; Tailscale against its real servers (the https steps were checked with
+stand-in answers); real phones; watching a screen through the shared family's Webapp; a connected messaging account, so
+linking, registering, moving or going live with a real Signal account (Signal's servers were out of reach) or Telegram;
+`family.ps1` and `accounts.ps1` on a real Windows; Docker Desktop on Windows or macOS; the Sysbox variant; sandbox
+internet access (the test environment had none).
 
 ## Files
 
@@ -613,10 +875,15 @@ on Windows or macOS; the Sysbox variant; sandbox internet access (the test envir
 | `images/signal/` | signal-cli (Java build on Java 25, pinned and checksummed) for the `signal` service |
 | `images/door-auth/` | The doors' sign-in page, session check and per-member Webapp preferences (`auth.py`, no dependencies) |
 | `family`, `family.ps1` | The launchers: find Python 3.11+ or fall back to a container |
+| `accounts`, `accounts.ps1` | The same launchers, for separate accounts |
 | `move.sh` | The one line for a new machine: picks a backup and a directory, then runs `./family restore` |
 | `vm.py` | Makes a virtual machine for Hermes with a firewall around it; installs itself as `hermes-vm` |
 | `scripts/family.py` | Every `./family` command |
-| `scripts/checks/` | The parts of `./family check` that run inside the gateway |
+| `scripts/accounts.py` | Every `./accounts` command; `apply_bot.py` and `convert.py` are its parts that run inside an account |
+| `scripts/checks/` | The parts of `check` that run inside the gateway |
+| `compose.account.yaml` | One separate account: its network with the firewall, Hermes, and optionally `signal` |
+| `compose.account.data-dir.yaml` | Keeps the data of all accounts in one folder (`ACCOUNTS_DIR`) |
+| `images/account-net/` | The firewall around one account |
 | `compose.data-dir.yaml` | Keeps all data in one folder (`DATA_DIR`); `restore` turns it on for a new machine |
 | `compose.hold.yaml` | Keeps a copy that isn't live quiet; `restore` turns it on, `go-live` takes it out |
 | `images/tools/` | The container the launchers fall back to (Python plus the Docker CLI) |

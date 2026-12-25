@@ -6,11 +6,13 @@
 # Backups contain API keys and chats.
 backups/
 hermes-family-*.tar*
+hermes-accounts-*.tar*
 hermes-data-*.tar.gz
 signal-data-*.tar.gz
 
 # A restored stack: its data (when it lives in this folder) and where it came from.
 data/
 restored.json
+state/
 
 __pycache__/

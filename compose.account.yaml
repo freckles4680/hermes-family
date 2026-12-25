@@ -1,0 +1,199 @@
+# One account of its own: a plain Hermes with its own agents, chats, files, keys, password, browser, Signal number and
+# network. `./accounts` starts this file once for each account, as the Compose project hermes-NAME, and gives it that
+# account's values from .env. By hand it works through `./accounts compose NAME ...`, for example `... logs gateway`.
+#
+#   net       Holds the account's network, the port of its Webapp and the firewall. Everything else here lives in
+#             that network, so nothing in the account gets around the firewall.
+#   gateway   Hermes: the official image with a Screen, unmodified. Its bots work right in this container, which is
+#             theirs alone: terminal, files, Screen and browser.
+#   signal    Only for an account with a Signal number (`./accounts signal ...`): signal-cli, on loopback.
+#
+# Accounts share nothing: no volume, no network, no key.
+
+x-hermes: &hermes
+  image: nousresearch/hermes-agent${ACCOUNT_HERMES:?start this through ./accounts}   # @sha256:..., one with a Screen
+  environment: &hermes-env
+    HERMES_UID: "10000"
+    HERMES_GID: "10000"
+
+x-label: &label
+  hermes.account: ${ACCOUNT:?start this through ./accounts}
+
+# The images that are built here are called hermes-NAME-net and hermes-NAME-signal. With one name for all accounts,
+# starting one would replace the running containers of the next.
+services:
+  net:
+    build: images/account-net
+    labels: *label
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]        # for the firewall, in this network only
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      ALLOW: ${ACCOUNT_ALLOW:-}         # what it may reach that is not on the internet: ADDRESS:PORT, ...
+      LAN: ${ACCOUNT_LAN:-}             # the home network, 192.168.1.0/24, if it may reach all of that
+      MACHINE: ${ACCOUNT_MACHINE:-}     # this machine's own addresses, which stay closed also then
+    ports:
+      - "${ACCOUNT_BIND:-127.0.0.1}:${ACCOUNT_PORT:?}:9120"
+    healthcheck: &firewall-on
+      test: ["CMD", "grep", "-q", "@hermes-firewall$$", "/proc/net/unix"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  gateway:
+    <<: *hermes
+    command: gateway run
+    labels:
+      <<: *label
+      hermes.setup: ${ACCOUNT_SETUP:-}  # changes with the `configs` below: Compose itself doesn't look at their content
+    restart: unless-stopped
+    depends_on:
+      net:
+        condition: service_healthy
+    network_mode: service:net
+    # What Hermes needs to set itself up and then go on as an ordinary user. Its bots have none of it. Never take
+    # DAC_OVERRIDE away: Hermes then can't see its own settings when it starts, and writes new ones over them.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - hermes-data:/opt/data
+    shm_size: 1g                # Chromium keeps its pages in there
+    configs:
+      - source: sign-in
+        target: /etc/hermes/.env
+        mode: 0444
+      - source: hermes-managed
+        target: /etc/hermes/config.yaml
+        mode: 0444
+      - source: wait-for-firewall
+        target: /etc/cont-init.d/00-firewall
+        mode: 0755
+      - source: workspace
+        target: /etc/cont-init.d/10-workspace
+        mode: 0755
+      - source: watch
+        target: /etc/services.d/watch/run
+        mode: 0755
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q '@hermes-firewall$$' /proc/net/unix && curl -fsS -m 4 -o /dev/null http://127.0.0.1:9120/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    deploy:
+      resources:
+        limits:
+          memory: ${ACCOUNT_MEMORY:-6g}
+          pids: 4096
+
+  signal:
+    build:
+      context: images/signal
+      args:   # only when set in .env; otherwise the pins in the Dockerfile apply
+        - SIGNAL_CLI_VERSION
+        - SIGNAL_CLI_SHA256
+    labels: *label
+    profiles: [signal]
+    restart: unless-stopped
+    depends_on:
+      net:
+        condition: service_healthy
+    network_mode: service:net   # Hermes reaches it at http://127.0.0.1:8085
+    # As in images/signal/Dockerfile, and with a watch like the one in `gateway`: left behind in a dead network,
+    # signal-cli would wait for messages for ever.
+    init: true   # passes `kill 1` on; without it the first process may ignore that
+    entrypoint:
+      - bash
+      - -c
+      - |
+        (gone=0; while sleep 5; do
+          if grep -q '@hermes-firewall$$' /proc/net/unix; then gone=0; else gone=$$((gone + 1)); fi
+          [ $$gone -lt 4 ] || { echo "[watch] the network is gone: starting this container again"; kill 1; sleep 10; kill -9 -1; }
+        done) &
+        exec /opt/signal-cli/bin/signal-cli --config /var/lib/signal-cli daemon --http 127.0.0.1:8085 --receive-mode on-connection
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:size=384m,exec"]  # signal-cli unpacks and loads libsignal from here
+    volumes:
+      # The number's keys. Hermes and its bots can't open this folder, but they can use the number: signal-cli asks
+      # nobody for a password. So a bot that was tricked could read and send all that goes through this number, and with
+      # some effort get signal-cli to hand out these keys as well.
+      - signal-data:/var/lib/signal-cli
+      - hermes-data:/opt/data:ro            # pictures, voice notes and files that a bot sends
+    healthcheck:
+      # signal-cli's own check endpoint, asked with bash (the image has no curl).
+      test: ["CMD", "bash", "-c", "grep -q '@hermes-firewall$$' /proc/net/unix && exec 3<>/dev/tcp/127.0.0.1/8085 && printf 'GET /api/v1/check HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' >&3 && head -c 12 <&3 | grep -q ' 200'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: ${SIGNAL_MEMORY:-1g}
+
+  # Never runs. compose.hold.yaml, which `./family` uses too, changes a service with this name.
+  door-auth:
+    image: none
+    profiles: [never]
+
+  # Not part of the running account: backup, restore and go-live start it for a moment. It has no network.
+  data-tools:
+    <<: *hermes
+    labels: *label
+    profiles: [data-tools]
+    restart: "no"
+    init: true
+    entrypoint: ["sleep", "infinity"]
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - hermes-data:/opt/data
+      - signal-data:/data/signal
+
+configs:
+  # Hermes reads these two before anything in its data, and nobody can change them in there. Without them someone could
+  # lock themselves out for good in their own Webapp, or a bot could put another password on it.
+  sign-in:
+    content: ${ACCOUNT_ENV:?}
+  hermes-managed:
+    content: |
+      ${ACCOUNT_LOCKS:?}
+      bot_desktop:
+        ${ACCOUNT_SCREEN:?}
+  # Hermes only runs while the firewall of its network is on. When `net` had to start again, it has a new network and
+  # this container is left in the dead one: then it stops, and Docker starts it again in the new one.
+  wait-for-firewall:   # before Hermes starts, each time, also when Docker itself starts everything again
+    content: |
+      #!/bin/sh
+      n=0
+      until grep -q '@hermes-firewall$$' /proc/net/unix; do
+        [ $$n != 3 ] || echo "[firewall] Hermes waits until the firewall of this account is on"
+        [ $$n -lt 45 ] || { echo "[firewall] it is not: starting this container again"; exec /run/s6/basedir/bin/halt; }
+        n=$$((n + 1)); sleep 1
+      done
+  workspace:   # the main bot's folder, under the short name it had in its sandbox if it comes from the family's stack
+    content: |
+      #!/bin/sh
+      /command/s6-setuidgid hermes mkdir -p /opt/data/workspace && ln -sfn /opt/data/workspace /workspace
+  watch:   # and as long as it runs
+    content: |
+      #!/bin/sh
+      gone=0 off=0
+      again() { echo "[watch] $$1: starting this container again"; exec /run/s6/basedir/bin/halt; }
+      while sleep 5; do
+        if grep -q '@hermes-firewall$$' /proc/net/unix; then gone=0; else gone=$$((gone + 1)); fi
+        [ $$gone -lt 4 ] || again "the network is gone"
+        # Someone stopped Hermes in the Webapp. That takes the Webapp away as well, so nobody could start it there.
+        if [ "$$(/command/s6-svstat -o wantedup /run/hermes-service/gateway-default 2>&1)" = false ]; then off=$$((off + 1)); else off=0; fi
+        [ $$off -lt 60 ] || again "Hermes was stopped five minutes ago"
+      done
+
+volumes:
+  hermes-data:      # everything of this account's Hermes: agents, chats, memory, keys, files, browser logins
+  signal-data:      # the keys of its Signal number

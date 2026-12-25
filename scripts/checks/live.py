@@ -4,7 +4,7 @@ import contextlib, glob, json, logging, os, re, sqlite3, sys, urllib.request
 logging.disable(logging.CRITICAL)
 result, sys.stdout = sys.stdout, sys.stderr      # Hermes prints its own notices (a broken config.yaml, say)
 ROOT = "/opt/data"
-WHY = "this copy is not live yet; ./family go-live resumes it"      # as in compose.hold.yaml
+HELD = "this copy is not live yet"                                  # as in compose.hold.yaml
 SIGN_IN = re.compile(r'"refresh_?token"\s*:\s*"[^"]', re.I)          # this too
 INTERNAL = {"api_server", "a2a", "local"}
 # Platforms that take a lock file named after their account while they run: (lock name, the setting that holds the account)
@@ -48,7 +48,7 @@ def routines(home):
         if j.get("state") == "completed":
             continue
         off = j.get("state") == "paused" or not j.get("enabled", True)
-        out["on" if not off else "held" if j.get("paused_reason") == WHY else "paused"] += 1
+        out["on" if not off else "held" if str(j.get("paused_reason")).startswith(HELD) else "paused"] += 1
     return out
 
 
@@ -88,6 +88,9 @@ pid = state.get("pid")
 born = start_time(pid)
 alive = born is not None and born == state.get("start_time")       # a restored or old file names a dead process
 mine = lambda r: alive and r.get("pid", r.get("writer_pid")) == pid and r.get("start_time", r.get("writer_start_time")) == born
+# Hermes already says "running" while the apps of the bots other than the first one are still connecting
+coming = alive and (state.get("gateway_state") == "starting"
+                    or float(open("/proc/uptime").read().split()[0]) - born / os.sysconf("SC_CLK_TCK") < 60)
 
 from gateway.status import _get_lock_dir, _scope_hash
 from agent.runtime_scope import bind_profile_scope
@@ -138,13 +141,14 @@ for name, home in homes.items():
             held = lock in locks
             seen |= {lock} & locks
             if p == "signal" and alive and s not in ("fatal", "disabled"):
-                s = (("connected" if signal_answers(wanted[p].extra.get("http_url")) else "failing") if held
-                     else None if state.get("gateway_state") == "starting" else "failing")
-        waiting = "not running" if not alive else "starting" if state.get("gateway_state") == "starting" else "unknown"
+                s = ("connected" if held and signal_answers(wanted[p].extra.get("http_url"))
+                     else None if coming else "failing")
+        waiting = "not running" if not alive else "starting" if coming else "unknown"
         bot["messaging"][p] = s or waiting
         if now.get("error_code"):
             bot["messaging"][p] += f" ({now['error_code']})"
-print(json.dumps({"gateway": state.get("gateway_state") if alive else "not running",
+connecting = any(s == "starting" for i in bots.values() for s in i["messaging"].values())
+print(json.dumps({"gateway": "not running" if not alive else "starting" if connecting else state.get("gateway_state"),
                   "all_paused": os.path.exists(f"{ROOT}/ESTOP"),     # `hermes pause`: no Routine, timer or chat turn starts
                   "messaging_on": sorted(f"{b}:{p}" for b, i in bots.items() for p in i["messaging"]),
                   "stray_locks": sorted(l.rsplit("-", 1)[0] for l in locks - seen if not l.startswith("host-")),

@@ -1,6 +1,6 @@
-# Runs scripts/family.py for machines without Python 3.11+: Python plus the
-# Docker CLI with its Compose and Buildx plugins, copied from the official
-# images. Used only by the `family` launchers.
+# Runs scripts/family.py and scripts/accounts.py for machines without Python
+# 3.11+: Python plus the Docker CLI with its Compose and Buildx plugins, copied
+# from the official images. Used only by the `family` and `accounts` launchers.
 ARG DOCKER_CLI_TAG=29-cli
 FROM docker:${DOCKER_CLI_TAG} AS docker
 
@@ -11,4 +11,4 @@ COPY --from=docker /usr/local/libexec/docker/cli-plugins /usr/local/libexec/dock
 RUN mkdir -m 1777 /scratch
 ENV HOME=/scratch TMPDIR=/scratch PYTHONDONTWRITEBYTECODE=1
 WORKDIR /work
-ENTRYPOINT ["python3", "scripts/family.py"]
+ENTRYPOINT ["python3"]

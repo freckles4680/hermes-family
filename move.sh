@@ -3,12 +3,15 @@
 #
 #   bash <(curl -fsSL https://raw.githubusercontent.com/freckles4680/hermes-family/main/move.sh)
 #
-# It asks which backup and which directory, gets the code, and runs `./family restore`, which starts everything
-# with Signal and Routines on hold and ends with a checklist. Only restore a backup you made yourself: its content
-# runs on this machine.
+# It asks which backup, which directory, and whether it stays one Hermes that the family shares or becomes a separate
+# one for each person. Then it gets the code and runs `./family restore` or `./accounts restore`, which starts
+# everything with Signal and Routines on hold and ends with a checklist. Only restore a backup you made yourself: its
+# content runs on this machine.
 #
 # Without questions:  move.sh --from FILE --to DIRECTORY --yes   (FILE can be user@machine:/path/to/file)
-# --docker-storage keeps the data in Docker's own storage instead of in the directory.
+# --separate makes separate accounts of a shared Hermes, and --shared keeps it one. (--hub and --give go with
+# --separate: see `./accounts restore --help`.) --docker-storage keeps the data in Docker's own storage instead of in
+# the directory.
 set -eu
 
 REPO=${HERMES_FAMILY_REPO:-https://github.com/freckles4680/hermes-family}
@@ -30,7 +33,7 @@ LIST='
 PATH=$PATH:/usr/local/bin
 for dir; do
 	[ -d "$dir" ] || continue
-	find "$dir/" -maxdepth 3 \( -name "hermes-family-*.tar" -o -name "hermes-data-*.tar.gz" \) -type f 2>/dev/null
+	find "$dir/" -maxdepth 3 \( -name "hermes-family-*.tar" -o -name "hermes-accounts-*.tar" -o -name "hermes-data-*.tar.gz" \) -type f 2>/dev/null
 done | sort -u | while IFS= read -r file; do
 	stamp=$(printf %s "$file" | sed -nE "s/.*-([0-9]{8}-[0-9]{6})\.tar(\.gz)?$/\1/p")
 	[ -n "$stamp" ] || continue
@@ -39,7 +42,7 @@ done | sort -u | while IFS= read -r file; do
 	*.gz) label="older: also needs .env and family.toml" ;;
 	*)
 		info=$(head -c 65536 "$file" | tar -xOf - manifest.json 2>/dev/null)
-		get() { printf "%s\n" "$info" | sed -nE "s/^ \"$1\": \"?([A-Za-z0-9 ,._-]{1,60})\"?,?$/\1/p"; }
+		get() { printf "%s\n" "$info" | sed -nE "s/^ \"$1\": \"?([A-Za-z0-9 ,._()-]{1,160})\"?,?$/\1/p"; }
 		[ -n "$(get summary)" ] || continue
 		label="complete: $(get summary), from $(get made_on)"
 		case $(get final) in true*) label="$label (FINAL)" ;; esac ;;
@@ -47,16 +50,23 @@ done | sort -u | while IFS= read -r file; do
 	echo "$stamp|$((size))|$file|$label"
 done'
 
-# On the old machine: where hermes-family is, whether its code knows `backup --final`, whether this user may use Docker.
-LOOK='
+# The folder of the shared Hermes or of the separate accounts on a machine: what is on comes first.
+FOLDERS='
+folder() { docker ps $1 --filter "label=$2" --format "{{.Label \"com.docker.compose.project.working_dir\"}}" 2>/dev/null | head -n 1; }
+shared=com.docker.compose.project=hermes-family accounts=hermes.setup
+folders() { folder "" $shared; folder "" $accounts; folder -a $shared; folder -a $accounts; }'
+
+# On the old machine: where hermes-family is, whether its code knows `backup --final`, whether this user may use Docker,
+# and which command makes the backup there: ./family, or ./accounts when it is separate accounts that run there.
+LOOK=$FOLDERS'
 PATH=$PATH:/usr/local/bin
 docker=no; ! docker ps >/dev/null 2>&1 || docker=yes
-for dir in "$@" "$(docker ps -a --filter label=com.docker.compose.project=hermes-family \
-		--format "{{.Label \"com.docker.compose.project.working_dir\"}}" 2>/dev/null | head -n 1)" \
+for dir in "$@" "$(folders | head -n 1)" \
 		"$HOME/hermes-family" /srv/hermes-family /opt/hermes-family /mnt/*/hermes-family /media/*/hermes-family; do
 	[ -f "$dir/scripts/family.py" ] || continue
 	new=no; ! grep -q -e --final "$dir/scripts/family.py" || new=yes
-	echo "found|$docker|$new|$dir"
+	kind=family; [ ! -d "$dir/state" ] || [ -n "$(folder "" $shared)" ] || kind=accounts
+	echo "found|$docker|$new|$kind|$dir"
 	break
 done'
 
@@ -94,8 +104,8 @@ connect() { # one connection for everything, so a password is asked for once
 }
 
 choose_remote() { # the machine, then a backup there or a new one -> $file and $size
-	local found docker new dir list total
-	ask "Old machine, as user@address (for example mh@100.64.0.5)"
+	local found docker new kind dir list total
+	ask "Old machine, as user@address (for example you@100.64.0.5)"
 	machine=$answer
 	case $machine in '' | -* | *[!A-Za-z0-9@._:%-]*) die "'$machine' is not a login like user@address" ;; esac
 	connect
@@ -103,11 +113,13 @@ choose_remote() { # the machine, then a backup there or a new one -> $file and $
 	if [ -z "$found" ]; then
 		ask "Which folder is hermes-family in on $machine"
 		found=$(remote "$LOOK" "$answer" | grep '^found|' | head -n 1) || true
-		found=${found:-"found|no|no|$answer"}
+		found=${found:-"found|no|no|family|$answer"}
 	fi
 	docker=$(printf %s "$found" | cut -d'|' -f2)
 	new=$(printf %s "$found" | cut -d'|' -f3)
-	dir=$(printf %s "$found" | cut -d'|' -f4-)
+	kind=$(printf %s "$found" | cut -d'|' -f4)
+	[ "$kind" = accounts ] || kind=family
+	dir=$(printf %s "$found" | cut -d'|' -f5-)
 	list=$(remote "$LIST" "$dir/backups" | sort -r) || true
 	total=$(count "$list")
 	say
@@ -131,7 +143,7 @@ choose_remote() { # the machine, then a backup there or a new one -> $file and $
 		local option='' sudo=''
 		[ "$answer" = t ] || option=--final
 		[ "$docker" = yes ] || sudo=sudo
-		"${SSH[@]}" -t "$machine" "cd '${dir//\'/\'\\\'\'}' && $sudo ./family backup $option${sudo:+ && sudo chown -R \$USER backups/}" </dev/tty || die "the backup on $machine did not work"
+		"${SSH[@]}" -t "$machine" "cd '${dir//\'/\'\\\'\'}' && $sudo ./$kind backup $option${sudo:+ && sudo chown -R \$USER backups/}" </dev/tty || die "the backup on $machine did not work"
 		list=$(remote "$LIST" "$dir/backups" | grep -vxF -e "$list") || true # the one that was not there before
 		pick "$list" 1 ;;
 	'' | *[!0-9]*) die "'$answer' is not one of the choices" ;;
@@ -167,8 +179,22 @@ fetch() { # $machine:$file into $dir/backups -> $backup. A copy that was cut off
 	esac
 }
 
+choose_tool() { # one Hermes for all, or accounts -> $tool
+	local default=1
+	[ ! -d "$dir/state" ] || default=2 # there are accounts in it already
+	answer=$default
+	if [ -z "$yes" ]; then
+		say
+		say "How should it run here?"
+		say "  1) as it was: one Hermes for the whole family, with a hub"
+		say "  2) as separate accounts: everybody gets a Hermes of their own that nobody else can get into"
+		ask "Which one" "$default"
+	fi
+	case $answer in 1) tool=family ;; 2) tool=accounts ;; *) die "'$answer' is not one of the choices" ;; esac
+}
+
 main() {
-	local from='' to='' options=() work machine='' file='' size=0 backup='' list total answer='' dir homes problem SSH=()
+	local from='' to='' options=() work machine='' file='' size=0 backup='' list total answer='' dir homes problem tool='' code SSH=()
 	yes=''
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -176,7 +202,10 @@ main() {
 		--to) to=${2:?--to needs a directory}; shift 2 ;;
 		--yes) yes=1; options+=(--yes); shift ;;
 		--docker-storage) options+=("$1"); shift ;;
-		*) die "unknown option $1 (there are --from, --to, --yes and --docker-storage)" ;;
+		--separate) tool=accounts; shift ;;
+		--shared) tool=family; shift ;;
+		--hub | --give) options+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+		*) die "unknown option $1 (there are --from, --to, --yes, --separate, --shared and --docker-storage)" ;;
 		esac
 	done
 
@@ -199,8 +228,8 @@ main() {
 	trap "rm -rf '$work'" EXIT
 
 	# Where: beside a stack that is already here, or in a new directory.
-	dir=$(docker ps -a --filter label=com.docker.compose.project=hermes-family \
-		--format '{{.Label "com.docker.compose.project.working_dir"}}' | head -n 1)
+	dir=$(sh -c "$FOLDERS
+		folders" | head -n 1)
 	[ -f "$dir/scripts/family.py" ] || dir=/srv/hermes-family
 	[ -d "$dir" ] || { [ -w /srv ] || dir=$HOME/hermes-family; }
 	dir=${to:-$dir}
@@ -242,8 +271,14 @@ main() {
 	# shellcheck disable=SC2088  # typed as an answer, so no shell has replaced it
 	case $dir in /*) ;; '~' | '~/'*) dir=$HOME${dir#'~'} ;; *) dir=$PWD/$dir ;; esac
 
+	case $(basename "${backup:-$file}") in
+	hermes-accounts-*) tool=accounts ;;
+	hermes-data-*) tool=${tool:-family} ;; # too old for anything else
+	*) [ -n "$tool" ] || choose_tool ;;
+	esac
 	if [ -f "$dir/scripts/family.py" ]; then
-		grep -q -e --final "$dir/scripts/family.py" ||
+		code=$tool.py # what knows how to do it
+		grep -q -s -e --final "$dir/scripts/$code" ||
 			die "$dir has an older hermes-family. Update it first: cd $dir && git stash && git pull && git stash pop"
 	elif [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
 		die "$dir is not empty and is not hermes-family. Choose another directory."
@@ -253,9 +288,9 @@ main() {
 	[ -n "$backup" ] || fetch
 	cd "$dir"
 	if [ -n "$yes" ]; then
-		./family restore "$backup" ${options[@]+"${options[@]}"} </dev/null
+		"./$tool" restore "$backup" ${options[@]+"${options[@]}"} </dev/null
 	else
-		./family restore "$backup" ${options[@]+"${options[@]}"} </dev/tty
+		"./$tool" restore "$backup" ${options[@]+"${options[@]}"} </dev/tty
 	fi
 }
 

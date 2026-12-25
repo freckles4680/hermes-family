@@ -48,12 +48,13 @@ HOOK = Path("/etc/libvirt/hooks/qemu.d/hermes-vm")
 COMMAND = Path("/usr/local/sbin/hermes-vm")
 TRIAL_PORT = 8443  # https for a look at a copy on hold; scripts/family.py knows it too
 MODEL, OLD_MACHINE = "the model server", "the old machine, until the move is done"
+OLD_PORTS = (22, 9121, *range(9131, 9139))  # its SSH, the family's Webapp, and the Webapps of up to eight separate accounts
 PACKAGES = ("qemu-system-x86", "qemu-utils", "libvirt-daemon-system", "libvirt-clients", "virtinst", "dnsmasq-base",
             "genisoimage", "nftables", "iproute2", "openssh-client", "curl")
 
-# Every address that is not on the internet: home networks, Tailscale (100.64.0.0/10), containers, multicast.
+# Every address that is not on the internet: home networks, Tailscale (100.64.0.0/10), containers, labs, multicast.
 NOT_INTERNET = ("0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, "
-                "192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3")
+                "192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/3")
 
 # A drop in any table is final, so this holds whatever Docker, libvirt or ufw allow in theirs. The VM may answer who
 # opened a connection to it. Only to it: it could fake answers in other people's connections, such as DNS answers to
@@ -252,9 +253,9 @@ def load_firewall(entries: dict[str, str]) -> None:
 
 
 def old_machine(value: str) -> dict[str, str]:
-    """What the move needs there: its SSH, to fetch the backup, and its Webapp, to see that Hermes is off."""
+    """What the move needs there: its SSH, to fetch the backup, and its Webapps, to see that Hermes is off."""
     ip = destination(f"{value}:22").rpartition(":")[0] if value else ""
-    return {f"{ip}:22": OLD_MACHINE, f"{ip}:9121": OLD_MACHINE} if ip else {}
+    return {f"{ip}:{port}": OLD_MACHINE for port in OLD_PORTS} if ip else {}
 
 
 def cmd_allow(args: argparse.Namespace) -> None:
@@ -272,7 +273,7 @@ def cmd_allow(args: argparse.Namespace) -> None:
 
 
 def cmd_block(args: argparse.Namespace) -> None:
-    entries = allowed()
+    entries = {entry: note for entry, note in allowed().items() if not (args.old_machine and note == OLD_MACHINE)}
     for address in args.address:
         if entries.pop(address, None) is None:
             show_allowed()
@@ -542,6 +543,9 @@ def cmd_login(args: argparse.Namespace) -> None:
     enter(" ".join(args.command))
 
 
+BACKUP = r"hermes-(family|accounts(-[a-z0-9-]+)?)-\d{8}-\d{6}\.tar"  # what family.py and accounts.py call their files
+
+
 def cmd_move(args: argparse.Namespace) -> None:
     if not args.file:
         if old := [entry.removesuffix(":22") for entry, note in allowed().items() if note == OLD_MACHINE and entry.endswith(":22")]:
@@ -549,8 +553,8 @@ def cmd_move(args: argparse.Namespace) -> None:
                 "instead of a password, copy a backup to this machine yourself: sudo hermes-vm move FILE\n")
         enter(MOVE)
     file = Path(args.file).expanduser()
-    if not re.fullmatch(r"hermes-family-\d{8}-\d{6}\.tar", file.name) or not file.is_file():
-        die(f"{file} is not a file that `./family backup` made (hermes-family-DATE-TIME.tar)")
+    if not re.fullmatch(BACKUP, file.name) or not file.is_file():
+        die(f"{file} is not a file that `./family backup` or `./accounts backup` made (hermes-family-DATE-TIME.tar)")
     say(f"copying {file.name} into the VM...")
     with file.open("rb") as source:
         if subprocess.run([*ssh(), f"umask 077; cat > {file.name}"], stdin=source).returncode:
@@ -558,16 +562,20 @@ def cmd_move(args: argparse.Namespace) -> None:
     enter(f"{MOVE} --from ~/{file.name}")
 
 
-def family_folder() -> str:
-    found = inside("""docker ps -a --filter label=com.docker.compose.project=hermes-family \\
-        --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -n 1""")
+def what_runs() -> tuple[str, str]:
+    """`family`, one Hermes for all, or `accounts`, one for each; and the folder it is in. What is on comes first."""
+    found = inside("""for all in "" -a; do for kind in family:com.docker.compose.project=hermes-family accounts:hermes.setup; do
+        folder=$(docker ps $all --filter "label=${kind#*:}" --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -n 1)
+        [ -z "$folder" ] || { echo "${kind%%:*}|$folder"; exit; }
+    done; done""")
     if found is None:
         die("the VM does not answer: sudo hermes-vm check")
-    return found.strip() or f"/home/{USER}/hermes-family"
+    kind, _, folder = found.strip().partition("|")
+    return ("accounts" if kind == "accounts" else "family", folder or f"/home/{USER}/hermes-family")
 
 
-def cmd_family(args: argparse.Namespace) -> None:
-    enter(f"cd {shlex.quote(family_folder())} && ./family {shlex.join(args.command)}")
+def cmd_hermes(args: argparse.Namespace) -> None:
+    enter(f"cd {shlex.quote(what_runs()[1])} && ./{args.command_name} {shlex.join(args.command)}")
 
 
 def cmd_backup(args: argparse.Namespace) -> None:
@@ -577,15 +585,15 @@ def cmd_backup(args: argparse.Namespace) -> None:
         die(f"{target} is not a folder")
     if shared := network_share(target):
         say(f"Careful: {shared} is a network share, and the backup holds every key and password. Better use a folder outside it.\n")
-    home = family_folder()
-    folder, make = shlex.quote(f"{home}/backups"), f"cd {shlex.quote(home)} && ./family backup{' --final' if args.final else ''}"
-    newest = f"cd {folder} && ls -t hermes-family-*.tar 2>/dev/null | head -n 1"
+    kind, home = what_runs()
+    folder, make = shlex.quote(f"{home}/backups"), f"cd {shlex.quote(home)} && ./{kind} backup{' --final' if args.final else ''}"
+    newest = f"cd {folder} && ls -t hermes-{kind}-*.tar 2>/dev/null | head -n 1"
     before = inside(newest)
     if subprocess.run([*ssh(*(["-t"] if sys.stdin.isatty() else [])), f"bash -lc {shlex.quote(make)}"]).returncode:
         die("the backup in the VM did not work")
     name = (inside(newest) or "").strip()
     copy = target / name
-    if not re.fullmatch(r"hermes-family-\d{8}-\d{6}\.tar", name) or name == (before or "").strip():
+    if not re.fullmatch(BACKUP, name) or name == (before or "").strip():
         die("the new backup can't be found in the VM")
     if copy.exists():
         die(f"{copy} exists already, and is not replaced")
@@ -661,8 +669,18 @@ docker ps --filter label=com.docker.compose.project=hermes-family --filter label
 	--format '{{.Label "com.docker.compose.project.config_files"}}|{{.Label "com.docker.compose.project.working_dir"}}' |
 	while IFS='|' read -r files dir; do case $files in *compose.hold*)
 		grep -q '"final": true' "$dir/restored.json" && echo "hold final" || echo "hold trial" ;; esac; done
-if [ -n "$(docker ps -aq --filter label=com.docker.compose.project=hermes-family)" ]; then echo "installed yes"
-elif grep -q '"final_backup"' ~/hermes-family/restored.json 2>/dev/null; then echo "installed off"; fi
+docker ps --filter label=hermes.setup --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.config_files"}}|{{.Label "com.docker.compose.project.working_dir"}}' |
+	while IFS='|' read -r project files dir; do
+		name=${project#hermes-} hold=live answers=no
+		at=$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Ports}}' | sed -nE 's/.*:([0-9]+)->9120.*/\\1/p' | head -n 1)
+		case $files in *compose.hold*) hold=trial; ! grep -q '"final": true' "$dir/state/$name.json" || hold=final ;; esac
+		! curl -s -m 8 "http://GUEST:$at/api/health" | grep -q '"ok":true' || answers=yes
+		echo "account $name ${at:-0} $hold $answers"
+	done
+if [ -n "$(docker ps -aq --filter label=com.docker.compose.project=hermes-family)" ]; then echo "installed yes family"
+elif [ -n "$(docker ps -aq --filter label=hermes.setup)" ]; then echo "installed yes accounts"
+elif grep -q '"final_backup": "' ~/hermes-family/state/*.json 2>/dev/null; then echo "installed off accounts"
+elif grep -q '"final_backup"' ~/hermes-family/restored.json 2>/dev/null; then echo "installed off family"; fi
 echo "id $(curl -s -m 8 "http://GUEST:$port/_family/id" | tr -dc '0-9a-f' | head -c 32)"
 """.replace("GUEST", GUEST)
 
@@ -687,12 +705,16 @@ def check() -> bool:
         return row("fail", f"The VM does not answer at {GUEST}", f"sudo virsh console {VM}   (leave with Ctrl+])")
     seen = dict(line.split(" ", 1) for line in said.splitlines() if " " in line)
     live = re.fullmatch(r"[0-9a-f]{32}", seen.get("id", "")) and re.fullmatch(r"\d{1,5}", seen.get("port", ""))
+    accounts = re.findall(r"^account ([a-z][a-z0-9-]{0,30}) (\d{1,5}) (live|trial|final) (yes|no)$", said, re.M)
+    moved = live and seen.get("hold") != "trial" or any(hold != "trial" for _, _, hold, _ in accounts)
     good.append(row("ok", "The VM reaches the internet") if seen.get("internet") == "open" else
                 row("fail", "The VM does not reach the internet"))
     old = [entry for entry, note in entries.items() if note == OLD_MACHINE]
-    silent = [entry for entry in old if seen.get(entry) != "open"]
-    if silent and not (live and seen.get("hold") != "trial"):  # off after the move, but needed for it
-        row("you", f"The VM gets no answer from the old machine at {', '.join(silent)}, and the move needs that",
+    pages = [entry for entry in old if not entry.endswith(":22")]  # one of them is enough: the family's, or that of any account
+    silent = [entry for entry in old if seen.get(entry) != "open" and (entry not in pages or not any(seen.get(page) == "open" for page in pages))]
+    if silent and not moved:  # off after the move, but needed for it
+        row("you", f"The VM gets no answer from the old machine at {', '.join(entry for entry in silent if entry not in pages[1:])}"
+            + (" (or 9131 and up, with separate accounts)" if {*pages} & {*silent} else "") + ", and the move needs that",
             "Is Hermes on there, and is that the address it listens on? Another one: sudo hermes-vm allow --old-machine ADDRESS",
             "A firewall there has to let in " + (f"the VM too ({GUEST} if it is this same machine)" if any(
                 opens(*split(entry)) for entry in silent) else "this machine"))
@@ -710,28 +732,43 @@ def check() -> bool:
         row("ok", "Blocked for the VM: " + ", ".join(f"{what} ({', '.join(tried)})" for what, tried in blocked.items() if tried))
     else:
         row("skip", "Nothing here answers that the VM should not reach, so blocking could not be tried")
+    at = lambda port: f"http://{GUEST}:{port}"
     if live:
-        webapp = f"http://{GUEST}:{seen['port']}"
-        row("ok", f"Hermes answers in the VM: {webapp} from this machine")
+        row("ok", f"Hermes answers in the VM: {at(seen['port'])} from this machine")
         if hold := seen.get("hold"):
-            row("held", "It is a trial copy. When it looks right:  sudo hermes-vm move  again, with `f` for the final backup.\n"
-                "        (The old machine is gone for good? Then right now:  sudo hermes-vm family go-live)"
-                if hold == "trial" else "It has the final backup, and is still on hold. To turn it on:  sudo hermes-vm family go-live",
-                "The family's https address moves after that. To look at the copy until then:",
-                *([too_old()] if too_old() else []), f"sudo tailscale serve --bg --https={TRIAL_PORT} {webapp}",
-                f"and open https://<this machine's Tailscale name>:{TRIAL_PORT}. When you are done: sudo tailscale serve --https={TRIAL_PORT} off")
+            on_hold("family", hold, at(seen["port"]))
         else:
-            good.append(check_https(seen["id"], webapp))
-            if old:
-                row("you", "The move is done, so the VM doesn't need the old machine any more:", f"sudo hermes-vm block {' '.join(old)}")
-    elif seen.get("installed") == "off":
-        row("you", "Hermes in the VM is off since `backup --final`, and stays off. To use it here again:", "sudo hermes-vm family go-live")
-    elif seen.get("installed"):
+            good.append(check_https(at(seen["port"]), "/_family/id", seen["id"]))
+    for name, port, _, answers in accounts:
+        good.append(row("ok", f"{name}: Hermes answers in the VM: {at(port)} from this machine") if answers == "yes" else
+                    row("fail", f"{name}: Hermes doesn't answer. After a start it takes some minutes. If it stays like this:",
+                        f"sudo hermes-vm accounts apply {name}"))
+    if waiting := [(name, hold, at(port)) for name, port, hold, _ in accounts if hold != "live"]:
+        on_hold("accounts", *waiting[0][1:], "" if len(waiting) == len(accounts) else ", ".join(name for name, *_ in waiting) + ": ")
+    good += [check_https(at(port), "/api/health", '"ok":true', name) for name, port, hold, answers in accounts
+             if hold == "live" and answers == "yes"]
+    if live or accounts:
+        if old and moved and not (waiting or live and seen.get("hold")):
+            row("you", "The move is done, so the VM doesn't need the old machine any more:", "sudo hermes-vm block --old-machine")
+    elif known := re.fullmatch(r"(yes|off) (family|accounts)", seen.get("installed", "")):
+        if known[1] == "off":
+            row("you", "Hermes in the VM is off since `backup --final`, and stays off. To use it here again:", f"sudo hermes-vm {known[2]} go-live")
+            return all(good)
         good.append(row("fail", "Hermes is in the VM but doesn't answer. After a start it takes some minutes. If it stays like this:",
-                        "sudo hermes-vm family apply"))
+                        f"sudo hermes-vm {known[2]} apply"))
     else:
         row("you", "Hermes is not in the VM yet", "sudo hermes-vm move")
     return all(good)
+
+
+def on_hold(kind: str, hold: str, webapp: str, who: str = "") -> None:
+    row("held", f"{who}It is a trial copy. When it looks right:  sudo hermes-vm move  again, with `f` for the final backup.\n"
+        f"        (The old machine is gone for good? Then right now:  sudo hermes-vm {kind} go-live)"
+        if hold == "trial" else f"{who}It has the final backup, and is still on hold. To turn it on:  sudo hermes-vm {kind} go-live",
+        "The family's https address moves after that. To look at the copy until then:" if kind == "family" else
+        "The https addresses come after that. To look at one of the accounts until then (the number at the end says which):",
+        *([too_old()] if too_old() else []), f"sudo tailscale serve --bg --https={TRIAL_PORT} {webapp}",
+        f"and open https://<this machine's Tailscale name>:{TRIAL_PORT}. When you are done: sudo tailscale serve --https={TRIAL_PORT} off")
 
 
 def split(entry: str) -> tuple[str, int]:
@@ -746,10 +783,11 @@ def too_old() -> str:
         int(version[1]), int(version[2])) < (1, 92) else ""
 
 
-def check_https(own_id: str, target: str) -> bool:
-    """Whether Tailscale on this machine leads an https address to the Webapp in the VM."""
+def check_https(target: str, page: str, expected: str, account: str = "") -> bool:
+    """Whether Tailscale on this machine leads an https address to a Webapp in the VM, one of whose pages says `expected`."""
+    whose, there = (f"{account}: ", f"{account}'s account") if account else ("", "the VM")
     if not shutil.which("tailscale"):
-        return row("you", "For an https address, install Tailscale on this machine (not in the VM)", "https://tailscale.com/download/linux")
+        return row("you", f"{whose}For an https address, install Tailscale on this machine (not in the VM)", "https://tailscale.com/download/linux")
     try:
         config = json.loads(run("tailscale", "serve", "status", "--json", check=False))
     except ValueError:
@@ -763,15 +801,21 @@ def check_https(own_id: str, target: str) -> bool:
                 if leads_to.endswith(target[target.rindex(":"):]):
                     before.append((url, f"sudo tailscale serve {f'--service={service}' if service else '--bg'} --https={port} {target}"))
             elif port != str(TRIAL_PORT):
-                if own_id in run("bash", "-c", 'curl -s -m 10 "$0" | head -c 100', f"{url}/_family/id", check=False):
-                    return row("ok", f"{url} leads to Hermes in the VM")
-                return row("you", f"{url} is set up here, but gives no answer from this machine",
+                if expected in run("bash", "-c", 'curl -s -m 10 "$0" | head -c 1000', url + page, check=False):
+                    return row("ok", f"{whose}{url} leads to Hermes in the VM")
+                return row("you", f"{whose}{url} is set up here, but gives no answer from this machine",
                            "Approve it at https://login.tailscale.com/admin/services, or try it on a phone.")
     if advice := too_old():
-        return row("you", f"No https address leads to the VM yet. For that, {advice}")
+        return row("you", f"No https address leads to {there} yet. For that, {advice}")
     if before:
-        return row("you", f"{before[0][0]} still leads to the Hermes that ran on this machine. To lead it to the VM:", before[0][1])
-    return row("you", "No https address leads to the VM yet",
+        return row("you", f"{whose}{before[0][0]} still leads to the Hermes that ran on this machine. To lead it to the VM:", before[0][1])
+    if account:  # the steps that `./accounts check` prints outside a VM
+        page = "https://login.tailscale.com/admin/services"
+        return row("you", f"No https address leads to {there} yet. The live Screen needs one, and so do a phone's microphone and notifications:",
+                   f"1. In {page}: Advertise > Define a Service, name hermes-{account}, port 443",
+                   f"2. sudo tailscale serve --service=svc:hermes-{account} --https=443 {target}",
+                   f"3. In {page} open hermes-{account} and approve this machine")
+    return row("you", "No https address leads to the VM yet. The live Screens need one, and so do a phone's microphone and notifications",
                "For the address the family has used until now, this prints every step:  sudo hermes-vm family check",
                f"For one under this machine's own name:  sudo tailscale serve --bg --https=443 {target}")
 
@@ -814,8 +858,9 @@ def main() -> None:
     command("check", cmd_check, "whether the VM, its firewall and Hermes's address work")
     move = command("move", cmd_move, "move Hermes into the VM; with FILE: from a backup on this machine")
     move.add_argument("file", nargs="?", metavar="FILE")
-    family = command("family", cmd_family, "run ./family in the VM, for example: hermes-vm family go-live")
-    family.add_argument("command", nargs=argparse.REMAINDER)
+    for name, about in ("family", ""), ("accounts", ", when everybody has a Hermes of their own"):
+        command(name, cmd_hermes, f"run ./{name} in the VM, for example: hermes-vm {name} go-live{about}").add_argument(
+            "command", nargs=argparse.REMAINDER)
     backup = command("backup", cmd_backup, "make a backup in the VM and copy it to this machine")
     backup.add_argument("folder", nargs="?", default=".", metavar="FOLDER")
     backup.add_argument("--final", action="store_true", help="and keep Hermes in the VM off from then on, to go back to another machine")
@@ -825,7 +870,9 @@ def main() -> None:
     allow.add_argument("address", nargs="?", metavar="ADDRESS:PORT")
     allow.add_argument("note", nargs="?", help="what it is, for the list")
     allow.add_argument("--old-machine", metavar="ADDRESS", help="correct where Hermes runs until it is moved")
-    command("block", cmd_block, "take an address off that list").add_argument("address", nargs="+", metavar="ADDRESS:PORT")
+    block = command("block", cmd_block, "take an address off that list")
+    block.add_argument("address", nargs="*", metavar="ADDRESS:PORT")
+    block.add_argument("--old-machine", action="store_true", help="everything that the move needed there")
     command("delete", cmd_delete, "delete the VM and everything in it")
     args = parser.parse_args(sys.argv[1:] or ["--help"])
     os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + ":/usr/sbin:/sbin"  # cron leaves these out

@@ -100,8 +100,8 @@ def screen_problem(env, live):
     if not live.get("DISPLAY"):
         return "no display came up"
     x = {k: live[k] for k in ("DISPLAY", "XAUTHORITY") if k in live}
-    ask = "xdpyinfo >/dev/null || exit 1; for _ in $(seq 40); do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && exit 0; sleep .25; done; exit 2"
-    r = streams.run_in(env, ["bash", "-c", ask], child_env=x, user=sandbox_host._user_for(env), timeout=40)
+    ask = "xdpyinfo >/dev/null || exit 1; for _ in $(seq 120); do xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id' && exit 0; sleep .25; done; exit 2"
+    r = streams.run_in(env, ["bash", "-c", ask], child_env=x, user=sandbox_host._user_for(env), timeout=60)
     if r.returncode:
         return "its display does not answer" if r.returncode == 1 else "its desktop did not come up"
     relay = runtime.open_rfb_stream()   # read-only: a viewer that never sends anything

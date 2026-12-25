@@ -65,6 +65,10 @@ CMD = os.environ.get("FAMILY_CMD", "python scripts/family.py")  # how the user s
 CD = "" if os.name == "nt" or str(ROOT) == "/work" else f"cd {shlex.quote(str(ROOT))} && "
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 RESERVED = {"default", "hub", "admin", "hermes"}
+# scripts/accounts.py uses the functions below for one account at a time. It puts here what that account has instead of
+# the values in .env: its Compose project and files, its port, its password... Empty for the family's own stack.
+ACCOUNT: dict[str, str] = {}
+PROGRAM = "family"  # or "accounts"
 # With these, each build of an unchanged image gets a new ID, and `apply` would replace sandbox-host every time.
 os.environ.setdefault("BUILDX_NO_DEFAULT_ATTESTATIONS", "1")
 
@@ -72,15 +76,20 @@ os.environ.setdefault("BUILDX_NO_DEFAULT_ATTESTATIONS", "1")
 # --- small helpers ----------------------------------------------------------
 
 
+def plain(msg: str) -> str:
+    """Without what a terminal obeys: names that a bot or a stranger chose get printed as well. (chunks() starts with a \\r.)"""
+    return re.sub(r"(?!\A\r|\r\n)[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]", "?", msg)
+
+
 def say(msg: str, end: str = "\n") -> None:
     try:
-        print(msg, end=end, flush=True)
+        print(plain(msg), end=end, flush=True)
     except OSError:
         pass  # the terminal went away (a dropped SSH connection); the work goes on
 
 
 def die(msg: str) -> None:
-    sys.exit(f"error: {msg}")
+    sys.exit(f"error: {plain(msg)}")
 
 
 def docker(*args: str, stdin: bytes | None = None, check: bool = True, quiet: bool = True,
@@ -92,6 +101,7 @@ def docker(*args: str, stdin: bytes | None = None, check: bool = True, quiet: bo
     try:
         proc = subprocess.run(
             ["docker", *args], cwd=ROOT, timeout=timeout, start_new_session=uninterrupted.on, **given,
+            env={**os.environ, **ACCOUNT},
             stdout=subprocess.PIPE if quiet else None, stderr=subprocess.STDOUT if quiet else None,
         )
     except subprocess.TimeoutExpired:
@@ -101,8 +111,19 @@ def docker(*args: str, stdin: bytes | None = None, check: bool = True, quiet: bo
     if check and proc.returncode != 0:
         out = (proc.stdout or b"").decode(errors="replace").strip()
         command = " ".join("<script>" if "\n" in arg else arg for arg in args)
-        die(without_secrets(f"`docker {command}` failed:\n{out}"))
+        die(without_secrets(f"`docker {command}` failed:\n{out}{in_plain_words(out)}"))
     return proc
+
+
+def in_plain_words(problem: str) -> str:
+    """What to do about two errors that Docker buries among its other output."""
+    found = re.search(r"([\d.]+|\[[\da-f:]+\]):(\d+)\b.*?(cannot assign requested address|already allocated|already in use)", problem)
+    if not found:
+        return ""
+    address, port, reason = found.groups()
+    return "\n\n" + (f"{address} is not an address of this machine now. Correct BIND_IP in .env, then run this again."
+                      if reason.startswith("cannot") else
+                      f"Port {port} is taken on this machine. Stop what uses it or choose another one in .env, then run this again.")
 
 
 def without_secrets(message: str) -> str:
@@ -145,6 +166,15 @@ def write_in_gateway(path: str, content: str, *, as_root: bool = False) -> None:
     compose("exec", "-T", "-u", user, "gateway", "sh", "-c", f'cat > "{path}"{lock}', stdin=content.encode())
 
 
+def bot_label(profile: str) -> str:
+    return ACCOUNT.get("ACCOUNT", "hub") if profile == "default" else profile
+
+
+def by_hand(command: str) -> str:
+    """A Compose command as the user has to type it."""
+    return f"{CMD} compose {ACCOUNT['ACCOUNT']} {command}" if ACCOUNT else f"docker compose {command}"
+
+
 def env_key(prefix: str, name: str) -> str:
     return f"{prefix}_{name.upper().replace('-', '_')}"
 
@@ -152,8 +182,14 @@ def env_key(prefix: str, name: str) -> str:
 ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*[=:](.*)")  # what Compose accepts as well
 
 
+def lines_of(content: str) -> list[str]:
+    """The lines of a .env as Compose sees them. For splitlines() a line also ends at ten other characters, and with one of
+    those in a value, a bot could add settings of its own."""
+    return content.replace("\r\n", "\n").removesuffix("\n").split("\n") if content else []
+
+
 def env_lines() -> list[str]:
-    return ENV_FILE.read_text(encoding="utf-8").splitlines() if ENV_FILE.exists() else []
+    return lines_of(ENV_FILE.read_text(encoding="utf-8")) if ENV_FILE.exists() else []
 
 
 def parse_env(lines: list[str]) -> dict[str, str]:
@@ -167,7 +203,7 @@ def parse_env(lines: list[str]) -> dict[str, str]:
 
 
 def read_env() -> dict[str, str]:
-    return parse_env(env_lines())
+    return {**parse_env(env_lines()), **ACCOUNT}
 
 
 def write_private(path: Path, content: str) -> None:
@@ -190,13 +226,21 @@ def own_like_folder(path: Path) -> None:
         os.chown(path, ROOT.stat().st_uid, ROOT.stat().st_gid)
 
 
+def one_line(values: dict[str, str | None]) -> None:
+    for key, value in values.items():
+        if value and value.splitlines() != [value]:
+            die(f"the value for {key} has a line break in it, so it can't go into .env")
+
+
 def append_env(new: dict[str, str], header: str | None = None) -> None:
+    one_line(new)
     write_private(ENV_FILE, "\n".join([*env_lines(), *([f"\n# {header}"] if header else []),
                                        *[f"{k}={v}" for k, v in new.items()]]) + "\n")
 
 
 def set_env(values: dict[str, str | None]) -> None:
     """Set keys in .env where they are now, or at the end; None removes a key."""
+    one_line(values)
     left, lines = dict(values), []
     for line in env_lines():
         key = found[1] if (found := ENV_LINE.match(line)) else None
@@ -304,7 +348,8 @@ PASSWORD_RE = re.compile(r"^[A-Za-z0-9._~!@%^*+=:,/?-]{8,}$")
 MEMBERS_NOTE = """# One block per person, written by the `init` command (you can also
 # edit by hand). `name` is both the profile name and the login name at the
 # family door. Optional per member: soul = \"\"\"...\"\"\" replaces the default
-# SOUL.md (the bot's personality and rules).
+# SOUL.md (the bot's personality and rules). With ./accounts also: messages_from =
+# ["wife", ...] says who else may write to this bot over Signal ([]: nobody).
 """
 
 
@@ -336,6 +381,8 @@ def toml_member(member: dict) -> str:
     block = "[[member]]\n" + "".join(
         f"{key} = {json.dumps(member[key], ensure_ascii=False)}\n"
         for key in ("name", "title", "description") if member.get(key))
+    if "messages_from" in member:  # for ./accounts: who else may write to this bot
+        block += f"messages_from = {json.dumps(member['messages_from'], ensure_ascii=False)}\n"
     if member.get("soul"):
         soul = member["soul"].strip().replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
         block += f'soul = """\n{soul}\n"""\n'
@@ -357,7 +404,8 @@ def prompt_family() -> dict[str, str]:
     members: list[dict] = family["member"]
     passwords: dict[str, str] = {}
 
-    say("\nWho is in the family? Each person gets their own bot, sandbox and login.")
+    say("\nWho is in the family? Each person gets " + ("their own bot, sandbox and login." if PROGRAM == "family" else
+        "an account: a Hermes of their own, with its own login."))
     if members:
         say("Currently in family.toml: " + ", ".join(m["name"] for m in members))
         if not ask_yes("Keep these and add more?", True):
@@ -385,9 +433,6 @@ def prompt_family() -> dict[str, str]:
 
     write_members(members)
     say(f"\nwrote {len(members)} member(s) to {FAMILY_FILE.name}: " + ", ".join(m["name"] for m in members))
-    if ask_yes("Choose your own admin password? (otherwise one is generated)", False):
-        if password := ask_password("admin"):
-            passwords["ADMIN_PASSWORD"] = password
     return passwords
 
 
@@ -397,6 +442,9 @@ def prompt_family() -> dict[str, str]:
 def cmd_init(args: argparse.Namespace) -> None:
     interactive = sys.stdin.isatty() and not getattr(args, "no_prompt", False)
     chosen = prompt_family() if interactive else {}
+    if interactive and ask_yes("Choose your own admin password? (otherwise one is generated)", False):
+        if password := ask_password("admin"):
+            chosen["ADMIN_PASSWORD"] = password
     if not ENV_FILE.exists():
         write_private(ENV_FILE, "# Generated by scripts/family.py. Keep this file private; never commit it.\n")
     env = read_env()
@@ -493,6 +541,8 @@ m = cfg.get("model") or {}
 model, provider, base = m.get("default") or m.get("model") or "", m.get("provider") or "", m.get("base_url") or ""
 out = {"model": model, "provider": provider}
 if sys.argv[1] == "probe" and model:
+    now = ((cfg.get("model_overrides") or {}).get(provider) or {}).get(model) or {}
+    out["set"] = now.get("context_window") if isinstance(now, dict) else None
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         rt = resolve_runtime_provider(target_model=model)
@@ -550,7 +600,7 @@ def configure_context_length(name: str, env: dict[str, str]) -> None:
     wanted = context_length_wanted(env)
     if not wanted:
         return
-    label = "hub" if name == "default" else name
+    label = bot_label(name)
     info = profile_model(name, "probe")
     model, provider, server = info.get("model"), info.get("provider"), info.get("server")
     if info.get("error"):
@@ -580,8 +630,9 @@ def configure_context_length(name: str, env: dict[str, str]) -> None:
         if server and tokens > server:
             say(f"  {label}: warning: MODEL_CONTEXT_LENGTH={tokens} is more than the {server} the server "
                 f"reports for {model}; long chats may fail until Hermes learns the real limit")
-    escaped = model.replace(".", "\\.")
-    hermes(name, "config", "set", f"model_overrides.{provider}.{escaped}.context_window", str(tokens))
+    if info.get("set") != tokens:
+        escaped = model.replace(".", "\\.")
+        hermes(name, "config", "set", f"model_overrides.{provider}.{escaped}.context_window", str(tokens))
     resolved = profile_model(name, "check").get("resolved")
     if resolved == tokens:
         say(f"  {label}: context window for {model} set to {tokens:,} tokens")
@@ -720,12 +771,12 @@ instead. If a third party really is the only way, say what would go to whom, and
     return text
 
 
-def set_instructions(name: str, family: dict) -> None:
+def set_instructions(name: str, instructions: str) -> None:
     home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
     result = compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
-                     SET_INSTRUCTIONS, home, check=False, stdin=family_setup(name, family).encode())
+                     SET_INSTRUCTIONS, home, check=False, stdin=instructions.encode())
     if result.returncode != 0:
-        say(f"  {name}: family setup not written to SOUL.md "
+        say(f"  {bot_label(name)}: family setup not written to SOUL.md "
             f"({text(result).strip().splitlines()[-1] if text(result).strip() else 'error'})")
 
 
@@ -748,7 +799,7 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
     home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
     if spec.get("soul"):
         write_in_gateway(f"{home}/SOUL.md", spec["soul"].strip() + "\n")
-    set_instructions(name, family)
+    set_instructions(name, family_setup(name, family))
     # Bot Mode marker: gives the profile's "Bot Chat" the message_agent tool
     # and a roster of the other bots. Hermes has no CLI for this yet.
     compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
@@ -921,17 +972,54 @@ def configure_door(family: dict, env: dict[str, str]) -> dict[str, int]:
 
 
 def wait_for_gateway(timeout: int = 300) -> None:
+    ready = ["test", "-S", "/opt/data/gateway.sock"]
+    if ACCOUNT:  # it has no door in front that waits for the Webapp
+        ready = ["curl", "-fsS", "-m", "4", "-o", "/dev/null", "http://127.0.0.1:9120/api/health"]
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if compose("exec", "-T", "gateway", "test", "-S", "/opt/data/gateway.sock", check=False).returncode == 0:
+        if compose("exec", "-T", "gateway", *ready, check=False).returncode == 0:
             return
         time.sleep(3)
-    die("the gateway did not come up; see `docker compose logs gateway`")
+    die(f"the gateway did not come up; see `{by_hand('logs gateway')}`")
+
+
+def renew_gateway() -> None:
+    """Compose doesn't notice when only the content of a `configs:` entry changed, such as the locks for every bot. So
+    a gateway that is older than the compose files is made anew."""
+    ids = re.findall(r"^[0-9a-f]{12,64}$", text(compose("ps", "-aq", "gateway", check=False)), re.M)
+    made = text(docker("inspect", "-f", "{{.Created}}", ids[0], check=False)).strip() if ids else ""
+    changed = max((ROOT / f).stat().st_mtime for f in compose_files(read_env()) if (ROOT / f).exists())
+    if made and dt.datetime.fromisoformat(made).timestamp() < changed:
+        compose("up", "-d", "--force-recreate", "--no-deps", "gateway")
+
+
+def refuse_beside_accounts() -> None:
+    """Accounts that ./accounts made from this family's bots: the same Signal numbers and Routines, once more."""
+    if live := [name for name, notes in account_notes().items() if notes.get("from_family")
+                and not parse_env(env_lines()).get(env_key("HOLD", name))]:
+        die(f"the separate accounts made from this family are live on this machine ({', '.join(live)}). Switch them off first,\n"
+            "so that no Signal number and no Routine is used twice: ./accounts backup --final")
+
+
+def account_notes() -> dict[str, dict]:
+    """What scripts/accounts.py noted about each account of this folder."""
+    return {file.stem: json.loads(file.read_text(encoding="utf-8")) for file in sorted((ROOT / "state").glob("[a-z]*.json"))}
+
+
+def refuse_without_stack() -> None:
+    """Somebody types ./family out of habit in a folder that only has separate accounts."""
+    env = parse_env(env_lines())
+    if "ADMIN_PASSWORD" not in env and any(key.startswith("PORT_") for key in env):
+        die("this folder has separate accounts and no shared stack. Their command is ./accounts, with the same words: status, logins,\n"
+            "apply, update, backup, check, signal")
 
 
 def cmd_apply(args: argparse.Namespace) -> None:
+    refuse_unfinished()
     if off := switched_off():
         die(off)
+    if not held(read_env()):
+        refuse_beside_accounts()
     apply_family(args)
     say("")
     cmd_status(args)
@@ -950,6 +1038,7 @@ def apply_family(args: argparse.Namespace) -> None:
         unpause_sandboxes()  # left by a backup that was cut off; Hermes would build a second one beside it
     say("starting services (the first run downloads several GB of images)...")
     compose("up", "-d", "--build", "--remove-orphans", quiet=False)
+    renew_gateway()
     wait_for_gateway()
 
     say("fetching the sandbox image into the private sandbox daemon...")
@@ -966,7 +1055,7 @@ def apply_family(args: argparse.Namespace) -> None:
     # Profiles made in the Webapp (not in family.toml) get the family
     # instructions and the context window too; nothing else about them changes.
     for other in sorted(existing - {"default", *(m["name"] for m in family["member"])}):
-        set_instructions(other, family)
+        set_instructions(other, family_setup(other, family))
         configure_context_length(other, env)
     configure_hub_services(family, env)
     configure_signal(env)
@@ -1150,6 +1239,12 @@ def last_json(output: str, default):
     return json.loads(line) if line else default
 
 
+def must_say(output: str):
+    """The same for a script that always prints something: nothing doesn't mean that there is nothing (see docker())."""
+    said = last_json(output, None)
+    return die("a container of Hermes gave no answer. Try the same command again") if said is None else said
+
+
 def signal_enabled(env: dict[str, str]) -> bool:
     return "signal" in [p.strip() for p in env.get("COMPOSE_PROFILES", "").split(",")]
 
@@ -1161,7 +1256,7 @@ def signal_rpc(method: str, params: dict | None = None, timeout: int = 30) -> di
 
 
 def signal_profiles() -> dict[str, dict[str, str]]:
-    return last_json(gateway_python(SIGNAL_PROFILES), {})
+    return last_json(gateway_python(SIGNAL_PROFILES, answers=True), {})
 
 
 def turn_on_signal() -> None:
@@ -1179,8 +1274,7 @@ def turn_on_signal() -> None:
 
 
 def start_signal_service() -> None:
-    """Turn the service on and wait until it answers."""
-    turn_on_signal()
+    """Start the service, and wait until it answers."""
     compose("up", "-d", "--build", "signal", quiet=False)
     deadline = time.time() + 120
     while time.time() < deadline:
@@ -1189,7 +1283,7 @@ def start_signal_service() -> None:
         time.sleep(3)
     last = text(compose("logs", "--tail", "1", "--no-log-prefix", "signal", check=False)).strip()
     die(f"the signal service did not start. Its last words: {last or '(none)'}\n"
-        "Nothing in the bots' sandboxes was touched. See `docker compose logs signal` for more.")
+        f"Nothing else was changed. See `{by_hand('logs signal')}` for more.")
 
 
 def use_signal_account(profile: str, number: str) -> None:
@@ -1198,13 +1292,13 @@ def use_signal_account(profile: str, number: str) -> None:
     current = signal_profiles().get(profile, {})
     hermes(profile, "config", "set", "SIGNAL_ACCOUNT", number)
     hermes(profile, "config", "set", "SIGNAL_HTTP_URL", SIGNAL_URL)
-    label = "hub" if profile == "default" else profile
+    label = bot_label(profile)
     if not current.get("SIGNAL_ALLOWED_USERS") and current.get("SIGNAL_ALLOW_ALL_USERS", "").lower() not in (
             "1", "true", "yes", "on"):
         hermes(profile, "config", "set", "SIGNAL_ALLOWED_USERS", number)
-        say(f"  {label}: answers Signal messages from {masked(number)} only (its Note to Self). To let others "
-            f"message it, add their numbers to SIGNAL_ALLOWED_USERS in the Webapp (Settings > Messaging), "
-            "comma-separated.")
+        say(f"  {label}: answers only what {masked(number)} writes in its own Note to Self. To let others write to the bot,\n"
+            f"  use a Signal group: `{CMD} signal groups`. Adding people to SIGNAL_ALLOWED_USERS is only right for a number\n"
+            "  that is the bot's own; on yours, the bot would answer what they write to you.")
     say(f"  {label}: Signal account {masked(number)}, through the signal service")
 
 
@@ -1215,7 +1309,7 @@ def configure_signal(env: dict[str, str]) -> None:
     answer = signal_rpc("listAccounts", timeout=20)
     known = {a.get("number") for a in answer.get("result") or []}
     for name, vals in signal_profiles().items():
-        number, label = vals.get("SIGNAL_ACCOUNT"), "hub" if name == "default" else name
+        number, label = vals.get("SIGNAL_ACCOUNT"), bot_label(name)
         if not number:
             continue
         if vals.get("SIGNAL_HTTP_URL") != SIGNAL_URL:
@@ -1226,7 +1320,7 @@ def configure_signal(env: dict[str, str]) -> None:
         # and nothing is logged as an error, so say it here.
         if "result" not in answer:
             say(f"  {label}: warning: the signal service did not answer ({answer['error'].get('message')}); "
-                "see `docker compose logs signal`")
+                f"see `{by_hand('logs signal')}`")
         elif number not in known:
             say(f"  {label}: warning: Signal account {masked(number)} is not in the signal service, so no messages "
                 f"reach this bot. Move it there with `{CMD} signal import`, or link it with "
@@ -1256,7 +1350,7 @@ def cmd_signal_status(_: argparse.Namespace) -> None:
             say(f"The signal service did not answer: {answer['error'].get('message')}")
     for name, vals in signal_profiles().items():
         if vals.get("SIGNAL_ACCOUNT"):
-            url, label = vals.get("SIGNAL_HTTP_URL", ""), "hub" if name == "default" else name
+            url, label = vals.get("SIGNAL_HTTP_URL", ""), bot_label(name)
             if url != SIGNAL_URL:
                 note = f"  <- uses {url or 'no URL'}; `{CMD} apply` points it at the service"
             elif known is not None and vals["SIGNAL_ACCOUNT"] not in known:
@@ -1302,22 +1396,18 @@ def cmd_signal_groups(args: argparse.Namespace) -> None:
                                      ("home channel", home == f"group:{gid}"),
                                      ("not a member any more", group.get("isMember") is False),
                                      ("blocked", bool(group.get("isBlocked")))) if on]
-            say(f"  {group.get('name') or '(no name)'}" + (f"  [{', '.join(marks)}]" if marks else ""))
+            say(f"  {' '.join((group.get('name') or '(no name)').split())}" + (f"  [{', '.join(marks)}]" if marks else ""))
             say(f"    {gid}")
         missing = allowed - {"*"} - {g.get("id") for g in groups}
         if missing and groups:
             say(f"  allowed, but not a group this account is in: {', '.join(sorted(missing))}")
     say("\nTo let a bot answer in a group: in the Webapp, open that bot's Settings > Messaging > Signal and add\n"
         "the ID under \"Allowed group IDs\" (one entry per group, or * for every group); for its Routines to post\n"
-        "there, set \"Home channel\" to group:<ID>. Then: docker compose restart gateway")
+        f"there, set \"Home channel\" to group:<ID>. Then: {by_hand('restart gateway')}")
 
 
-def cmd_signal_link(args: argparse.Namespace) -> None:
-    refuse_on_hold()
-    profile = "default" if args.profile == "hub" else args.profile
-    if profile not in list_profiles():
-        die(f"no profile named {args.profile}")
-    start_signal_service()
+def link_signal(device: str) -> str:
+    """Link the signal service to a phone's Signal account as one more device. Returns its number."""
     answer = signal_rpc("startLink", timeout=60)
     uri = (answer.get("result") or {}).get("deviceLinkUri")
     if not uri:
@@ -1327,12 +1417,22 @@ def cmd_signal_link(args: argparse.Namespace) -> None:
     compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c", QR,
             stdin=uri.encode(), quiet=False)
     say("waiting for the phone...")
-    answer = signal_rpc("finishLink", {"deviceLinkUri": uri, "deviceName": args.name}, timeout=600)
-    number = (answer.get("result") or {}).get("number")
-    if not number:
-        die(f"linking did not finish: {answer.get('error', {}).get('message')}")
-    say(f"linked {masked(number)} as \"{args.name}\"")
-    use_signal_account(profile, number)
+    answer = signal_rpc("finishLink", {"deviceLinkUri": uri, "deviceName": device}, timeout=600)
+    number = str((answer.get("result") or {}).get("number"))
+    if not re.fullmatch(r"\+[1-9]\d{6,14}", number, re.A):
+        die(f"linking did not finish: {answer.get('error', {}).get('message') or f'it gave {number} as its number'}")
+    say(f"linked {masked(number)} as \"{device}\"")
+    return number
+
+
+def cmd_signal_link(args: argparse.Namespace) -> None:
+    refuse_on_hold()
+    profile = "default" if args.profile == "hub" else args.profile
+    if profile not in list_profiles():
+        die(f"no profile named {args.profile}")
+    turn_on_signal()
+    start_signal_service()
+    use_signal_account(profile, link_signal(args.name))
     restart_gateway_for_signal()
     say(f"\nDone. Send the bot a message from Signal's Note to Self on that phone. `{CMD} signal status` shows "
         "the setup.")
@@ -1371,7 +1471,8 @@ def cmd_signal_import(args: argparse.Namespace) -> None:
                 say(f"  stopped the signal-cli running in that sandbox ({cid[:12]})")
 
     # The service must run before anything in the sandbox is touched.
-    start_signal_service()  # builds the image and turns it on in .env
+    turn_on_signal()
+    start_signal_service()
     if signal_rpc("listAccounts", timeout=10).get("result"):
         die("the signal service already holds accounts, and import only fills an empty one (see "
             f"`{CMD} signal status`). Add more accounts with `{CMD} signal link <profile>`.")
@@ -1390,7 +1491,7 @@ def cmd_signal_import(args: argparse.Namespace) -> None:
     while not (signal_rpc("listAccounts", timeout=10).get("result")):
         if time.time() > deadline:
             fill_store("")  # back to an empty service; the bot's own store was not touched
-            die("signal-cli could not load the copied store (`docker compose logs signal` says why), so nothing "
+            die(f"signal-cli could not load the copied store (`{by_hand('logs signal')}` says why), so nothing "
                 f"was changed: the store is still in {store['profile']}'s sandbox. Its signal-cli was stopped; "
                 "start it again the way the bot did if you need it before this is sorted out.")
         time.sleep(3)
@@ -1421,7 +1522,9 @@ def cmd_status(_: argparse.Namespace) -> None:
     else:
         say("Family door : closed (member_dashboards = false in family.toml)")
     say(f"Admin Webapp: {admin_url}   (all bots, screens and takeover)")
-    if held(env):
+    if again := finish_restore():
+        say(f"\nA restore was cut off here, so Hermes stays off. Run it again: {again}")
+    elif held(env):
         say(f"\nOn hold: this copy is not live yet, so Signal and Routines are off. `{CMD} go-live` turns them on.")
     say_vm_address(env)
 
@@ -1429,7 +1532,7 @@ def cmd_status(_: argparse.Namespace) -> None:
 def from_outside(command: str) -> str:
     """How to give a command after move.sh, which leaves people in another folder, or outside the VM."""
     if read_env().get("BIND_IP") == VM_ADDRESS:
-        return f"sudo hermes-vm family {command}     (on the machine the VM runs on)"
+        return f"sudo hermes-vm {PROGRAM} {command}     (on the machine the VM runs on)"
     return f"{CD}{CMD} {command}"
 
 
@@ -1455,15 +1558,38 @@ def cmd_logins(_: argparse.Namespace) -> None:
     say_vm_address(env)
 
 
+# Close the browsers in a container before it stops. One that is killed loses what it has not written to its disk yet, such
+# as a sign-in of the last 30 seconds. With Python's own library only, because this runs in the sandboxes too.
+CLOSE_BROWSERS = r"""
+import glob, socket
+for home in ("/opt/data", "/opt/data/profiles/*", "/home/*/.hermes", "/root/.hermes"):
+    for running in glob.glob(home + "/bot-desktop/browser-profile/DevToolsActivePort"):
+        try:
+            port, path = open(running).read().split()
+            with socket.create_connection(("127.0.0.1", int(port)), 10) as browser:
+                browser.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: aGVybWVzLWZhbWlseS0tLQ==\r\n\r\n".encode())
+                browser.recv(4096)
+                order = b'{"id":1,"method":"Browser.close"}'
+                browser.sendall(bytes([0x81, 0x80 | len(order), 0, 0, 0, 0]) + order)
+                while browser.recv(4096):  # until it is gone
+                    pass
+        except (OSError, ValueError):
+            pass  # it is not running
+"""
+
+
+def close_browsers(ids: list[str]) -> None:
+    """The browsers in these sandboxes, while Hermes still runs: it ends them in a rougher way when it stops."""
+    for cid in ids:
+        sandbox_docker("exec", cid, "python3", "-c", CLOSE_BROWSERS)
+
+
 def sandbox_docker(*args: str, **options) -> subprocess.CompletedProcess:
     """Docker on the private daemon that holds every bot's sandbox container. Admin work goes to
     the daemon directly: the gateway's socket (sandbox-guard) refuses calls such as image prune."""
     return compose("exec", "-T", "sandbox-host", "docker", "-H", "unix:///run/dockerd/docker.sock", *args,
                    check=False, **options)
-
-
-def bot_label(profile: str) -> str:
-    return "hub" if profile == "default" else profile
 
 
 def outdated_sandboxes() -> list[tuple[str, str]]:
@@ -1611,6 +1737,7 @@ def refresh_sandboxes(outdated: list[tuple[str, str]]) -> None:
         say(f"moving {', '.join(sorted(bot_label(p) for _, p in outdated))} onto the new sandbox image...")
     user = desktop_user(gateway_python(DESKTOP_USER))
     if outdated:  # the browsers stop writing before their profiles are copied
+        close_browsers([cid for cid, _ in outdated])
         sandbox_docker("stop", "-t", "15", *(cid for cid, _ in outdated))
     removed: set[str] = set()
     for cid, profile in outdated:
@@ -1659,6 +1786,7 @@ def refresh_sandboxes(outdated: list[tuple[str, str]]) -> None:
 
 def cmd_update(args: argparse.Namespace) -> None:
     refuse_if_busy()
+    refuse_unfinished()
     if off := switched_off():
         die(off)
     pinned = {k: v for k, v in read_env().items() if k == "HERMES_DIGEST"}
@@ -1694,7 +1822,6 @@ def cmd_update(args: argparse.Namespace) -> None:
 
 FORMAT = 1
 RESTORED_FILE = ROOT / "restored.json"  # which backup this stack came from
-DATA_TOOLS = "hermes-family-data-tools"
 DATA_VOLUME = "hermes-family_hermes-data"
 DATA_SETS = {  # member of the backup: (its folder in the data-tools container, what it holds)
     "hermes-data.tar.gz": ("/opt/data", "chats, memories, files and keys"),
@@ -1708,12 +1835,19 @@ PATIENCE = 300  # seconds that writing the last bytes of a copy may take
 
 # In data-tools: `in` puts what was unpacked in <folder>/.restore/new in place of the folder's content. It
 # only renames, and writes down all renames first: a swap that a power cut interrupts is finished by the next
-# `tidy`, which also deletes what was replaced; `out` undoes a swap.
+# `tidy`, which also deletes what was replaced; `out` undoes a swap. The bots of a separate account can write in the
+# folder too, but only root makes a folder that belongs to root: anything else called .restore goes, unread.
 SWAP = r"""
-import json, os, shutil, sys
+import json, os, shutil, stat, sys
 action, root = sys.argv[1:]
 aside = root + "/.restore"
 plan = aside + "/plan.json"
+if os.path.lexists(aside):
+    s = os.lstat(aside)
+    if s.st_uid or not stat.S_ISDIR(s.st_mode):
+        if action != "tidy":
+            sys.exit(f"{aside} was replaced by something else meanwhile")
+        shutil.rmtree(aside) if stat.S_ISDIR(s.st_mode) else os.unlink(aside)
 
 
 def look(folder):
@@ -1763,11 +1897,13 @@ if action != "in" and os.path.isdir(aside):
 
 # What every profile holds, read while nothing writes to it (or, in `check`, beside a running Hermes).
 COUNT = r"""
-import glob, json, os, sqlite3
-# A deleted bot can leave a folder behind that has none of these, as in Hermes' named_profile_has_identity().
+import glob, json, os, re, sqlite3
+# A deleted bot can leave a folder behind that has none of these, as in Hermes' named_profile_has_identity(). And with another
+# kind of name, such as `wife.old`, a folder is no bot to Hermes.
 OF_A_BOT = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
 homes = {"default": "/opt/data", **{os.path.basename(p): p for p in sorted(glob.glob("/opt/data/profiles/*"))
-                                    if any(os.path.lexists(f"{p}/{f}") for f in OF_A_BOT)}}
+                                    if re.fullmatch("[a-z0-9][a-z0-9_-]*", os.path.basename(p))
+                                    and any(os.path.lexists(f"{p}/{f}") for f in OF_A_BOT)}}
 out = {}
 for name, home in homes.items():
     n = out[name] = {"chats": 0, "messages": 0, "routines": 0, "intact": True}
@@ -1788,28 +1924,32 @@ print(json.dumps(out))
 """
 
 
+def data_tools_name() -> str:
+    return ACCOUNT.get("COMPOSE_PROJECT_NAME", "hermes-family") + "-data-tools"
+
+
 def refuse_if_busy() -> None:
-    found = docker("ps", "-q", "--filter", f"name=^{DATA_TOOLS}$", check=False)
+    found = docker("ps", "-q", "--filter", f"name=^{data_tools_name()}$", check=False)
     if found.returncode != 0:
         die(text(found).strip() + ("\nMay this user use Docker? If not, run the same command with sudo." if "denied" in text(found) else ""))
     if text(found).strip():
         die("a backup, restore or go-live is running. Wait for it; if it was cut off, clear it with:\n"
-            f"    docker rm -f {DATA_TOOLS}")
+            f"    docker rm -f {data_tools_name()}")
 
 
 @contextlib.contextmanager
-def data_tools():
+def data_tools(*options: str):
     """A short-lived container with every data volume (compose.yaml, `data-tools`). Its fixed name keeps two
     backups or restores from running at the same time."""
     refuse_if_busy()
-    docker("rm", "-f", DATA_TOOLS, check=False)
+    docker("rm", "-f", data_tools_name(), check=False)
     with uninterrupted():
-        compose("run", "-d", "--rm", "--no-deps", "--name", DATA_TOOLS, "data-tools")
+        compose("run", "-d", "--rm", "--no-deps", "--name", data_tools_name(), *options, "data-tools")
     try:
         yield
     finally:
         with uninterrupted():
-            docker("rm", "-f", DATA_TOOLS, check=False)
+            docker("rm", "-f", data_tools_name(), check=False)
 
 
 def tidy() -> None:
@@ -1819,7 +1959,7 @@ def tidy() -> None:
 
 
 def in_tools(*command: str, user: str = "0", **options) -> str:
-    return text(docker("exec", "-u", user, DATA_TOOLS, *command, **options))
+    return text(docker("exec", "-u", user, data_tools_name(), *command, **options))
 
 
 def tools_python(script: str, *args: str, **options) -> str:
@@ -1827,7 +1967,10 @@ def tools_python(script: str, *args: str, **options) -> str:
 
 
 def count_data() -> dict[str, dict]:
-    return last_json(tools_python(COUNT, user="10000:10000", answers=True), {})
+    for _ in range(3):
+        if found := last_json(tools_python(COUNT, user="10000:10000", answers=True), {}):
+            return found  # there is always a main bot in it
+    die("could not see what is in the data here. Try the same command again")
 
 
 def totals(bots: dict[str, dict]) -> str:
@@ -1859,6 +2002,9 @@ class BackupFile:
     in afterwards; that way nothing is stored twice. The file gets its name when it is complete."""
 
     def __init__(self, target: Path) -> None:
+        for left in target.parent.glob("hermes-*.tar.partial"):  # by a power cut; nothing has been added to it for an hour
+            if time.time() - left.stat().st_mtime > 3600:
+                left.unlink()
         self.target, self.partial = target, target.with_name(target.name + ".partial")
         self.file = os.fdopen(os.open(self.partial, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600), "wb")
         self.sums = ""
@@ -1883,6 +2029,20 @@ class BackupFile:
         self.file.write(header.tobuf(tarfile.GNU_FORMAT))
         self.file.seek(end)
         self.sums += f"{digest.hexdigest()}  {name}\n"
+
+    def reserve(self, size: int) -> None:
+        """Room at the very beginning for the manifest, where move.sh looks for it. What is in it can come last."""
+        self.room = size + -size % tarfile.BLOCKSIZE
+        self.file.write(bytes(tarfile.BLOCKSIZE + self.room))
+
+    def add_manifest(self, manifest: dict) -> None:
+        content = json.dumps(manifest, indent=1, ensure_ascii=False).encode()
+        end = self.file.tell()
+        self.file.seek(0)
+        if not (room := getattr(self, "room", 0)) or len(content) > room:
+            die("this backup has more in it than its list of contents has room for")
+        self.add("manifest.json", [content.ljust(room)])
+        self.file.seek(end)
 
     def add_folder(self, name: str, label: str, folder: str, pack: str, *container: str) -> None:
         """Add a folder of a container as `pack` (shell, writes a .tar.gz of $1) puts it out. The shell then waits
@@ -1936,7 +2096,7 @@ class BackupFile:
 class Backup:
     """A backup to restore: the single .tar, or an older hermes-data-….tar.gz with its signal-data beside it."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, kinds: tuple[str, ...] = ("family",)) -> None:
         self.path, self.tar, self.files, self.manifest = path, None, {}, {}
         if not path.is_file():
             die(f"{path} not found")
@@ -1955,12 +2115,19 @@ class Backup:
             self.tar = tarfile.open(path, "r:")
             self.files = {m.name: m for m in self.tar.getmembers() if m.isreg()}
             self.manifest = json.loads(self.read("manifest.json"))
+            if "bots" in self.manifest:  # before, other folders counted too (COUNT)
+                self.manifest["bots"] = {bot: n for bot, n in self.manifest["bots"].items() if PROFILE_NAME_RE.match(bot)}
         except (tarfile.TarError, KeyError, ValueError):
             die(f"{path.name} is not a hermes-family backup, or only part of one")
         if self.manifest.get("format", 0) > FORMAT:
             die("this backup was made by a newer version of hermes-family. Run `git pull` here first.")
-        if not {"env", "family.toml", *DATA_SETS, "browsers.tar.gz", "SHA256SUMS"} <= self.files.keys():
+        kind = self.manifest.get("kind", "family")
+        parts = ({*DATA_SETS, "browsers.tar.gz"} if kind == "family" else
+                 {f"{name}/{part}" for name in self.manifest.get("accounts", {}) for part in ("hermes-data.tar.gz", "signal-data.tar.gz")})
+        if not {"env", "family.toml", "SHA256SUMS", *parts} <= self.files.keys():
             die(f"{path} is incomplete: it was cut off while it was made or copied. Delete it and copy it again.")
+        if kind not in kinds:
+            die(f"{path.name} is a backup of separate accounts. Restore it with: ./accounts restore {path}")
 
     def open(self, name: str):
         return self.tar.extractfile(self.files[name]) if self.tar else self.files[name].open("rb")
@@ -2003,9 +2170,10 @@ def services(proc: subprocess.CompletedProcess) -> set[str]:
     return set(re.findall(r"^[a-z][a-z0-9-]*$", text(proc), re.M))
 
 
-def running_services() -> set[str]:
+def running_services(project: str = "") -> set[str]:
     """Asked of Docker, because Compose may refuse to list them where there is no .env yet."""
-    return services(docker("ps", "--filter", "label=com.docker.compose.project=hermes-family",
+    project = project or ACCOUNT.get("COMPOSE_PROJECT_NAME", "hermes-family")
+    return services(docker("ps", "--filter", f"label=com.docker.compose.project={project}",
                            "--filter", "label=com.docker.compose.oneoff=False", "--filter", "status=running",
                            "--format", '{{.Label "com.docker.compose.service"}}', answers=True))
 
@@ -2069,6 +2237,16 @@ def hermes_in_use() -> dict[str, str]:
             "digest": next((d.partition("@")[2] for d in digests if d.startswith("nousresearch/hermes-agent@")), "")}
 
 
+def backup_folder() -> Path:
+    folder = ROOT / "backups"
+    folder.mkdir(exist_ok=True)
+    own_like_folder(folder)
+    folder.chmod(0o700)
+    if shutil.disk_usage(folder).free < LOW_DISK:
+        die(f"the disk with {folder} is nearly full")
+    return folder
+
+
 def make_backup(final: bool = False, restart: bool = True) -> tuple[Path, dict]:
     """Write a complete backup and return its file and manifest."""
     env, family = read_env(), load_family(require_members=False)
@@ -2077,13 +2255,7 @@ def make_backup(final: bool = False, restart: bool = True) -> tuple[Path, dict]:
     if "STACK_ID" not in env:
         env["STACK_ID"] = secrets.token_hex(16)
         set_env({"STACK_ID": env["STACK_ID"]})
-    folder = ROOT / "backups"
-    folder.mkdir(exist_ok=True)
-    own_like_folder(folder)
-    folder.chmod(0o700)
-    if shutil.disk_usage(folder).free < LOW_DISK:
-        die(f"the disk with {folder} is nearly full")
-    now = dt.datetime.now().astimezone()
+    folder, now = backup_folder(), dt.datetime.now().astimezone()
     before, active = running_services(), []
     info = last_json(text(docker("info", "--format", "{{json .}}")), {})
 
@@ -2105,6 +2277,8 @@ def make_backup(final: bool = False, restart: bool = True) -> tuple[Path, dict]:
         say("copying everything; Hermes is off meanwhile" + ("..." if final else
             " and the bots' sandboxes are paused (nothing in them is lost)..."))
         try:
+            if final and "sandbox-host" in before:
+                close_browsers([cid for cid, _ in sandboxes("running")])
             compose("stop", "door", "gateway", "door-auth", *(["signal"] if signal_enabled(env) else []))
             compose("up", "-d", "--no-recreate", "--wait", "sandbox-host")
             if active := [cid for cid, _ in sandboxes("running")]:
@@ -2152,7 +2326,7 @@ def make_backup(final: bool = False, restart: bool = True) -> tuple[Path, dict]:
             out.add("family.toml", [FAMILY_FILE.read_bytes()])
             for member, (data, label) in DATA_SETS.items():
                 out.add_folder(member, label, data, 'tar -C "$1" --numeric-owner --sparse --exclude=./.restore -I "gzip -1" -cf - .',
-                               "exec", "-i", DATA_TOOLS)
+                               "exec", "-i", data_tools_name())
             out.add_folder("browsers.tar.gz", "browser logins and downloads", BROWSER_COPY,
                            'set -o pipefail; tar -C "$1" -cf - . | gzip -1', "compose", "exec", "-T", "sandbox-host")
             if final:
@@ -2172,6 +2346,7 @@ def make_backup(final: bool = False, restart: bool = True) -> tuple[Path, dict]:
 
 def cmd_backup(args: argparse.Namespace) -> None:
     survive_hangup()
+    refuse_unfinished()
     was_on = "gateway" in running_services()
     path, manifest = make_backup(final=args.final, restart=not args.final)
     if args.final:
@@ -2205,6 +2380,11 @@ def cmd_backup(args: argparse.Namespace) -> None:
 MACHINE_KEYS = ("BIND_IP", "FAMILY_BIND", "ADMIN_BIND", "FAMILY_PORT", "WEBAPP_PORT", "ADMIN_PORT",
                 "DATA_DIR", "COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "STACK_ID", "HERMES_DIGEST")
 DATA_FOLDERS = ("hermes-data", "sandbox-images", "family-config", "door-state", "family-prefs", "signal-data")
+MODEL_KEYS = ("MODEL_PROVIDER", "MODEL_BASE_URL", "MODEL_NAME", "MODEL_API_KEY", "MODEL_CONTEXT_LENGTH")
+# What .env can have for one separate account (scripts/accounts.py), each with its name behind it: PORT_WIFE=9132.
+# PHONE_ also for people without an account.
+ACCOUNT_KEYS = ("LOGIN_PASSWORD", "SESSION_SECRET", "PORT", "HERMES_DIGEST", "HOLD", "ALLOW", "PHONE", "SIGNAL_SERVICE",
+                "BOT_PHONE", "BOT_GROUP", *MODEL_KEYS)
 VM_ADDRESS = "10.77.0.2"  # of the VM that vm.py makes; only the machine it runs on can open it
 LINUX_DISKS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "bcachefs"}
 
@@ -2290,9 +2470,12 @@ def network_shares(folder: Path) -> list[str]:
     return shares
 
 
+def ports_in_use() -> set[int]:
+    return {int(p) for p in re.findall(r"^tcp\s.*?:(\d+)\s", helper("--network", "host", script="netstat -tln"), re.M)}
+
+
 def fit_addresses(env: dict[str, str]) -> dict[str, str]:
-    """What to change in these settings where they name an address this machine doesn't have, or a port that
-    something else uses here."""
+    """What to change in these settings where they name an address this machine doesn't have."""
     here, change = machine_addresses(), {}
     wanted = {key: env[key] for key in ("BIND_IP", "FAMILY_BIND", "ADMIN_BIND") if env.get(key)}
     if VM_ADDRESS in sum(here.values(), []):
@@ -2321,8 +2504,14 @@ def fit_addresses(env: dict[str, str]) -> dict[str, str]:
     if "public" in here and (door.get("FAMILY_BIND") or door.get("BIND_IP") or "0.0.0.0") == "0.0.0.0":
         change["FAMILY_BIND"] = new = (here.get("Tailscale") or here.get("home network") or ["127.0.0.1"])[0]
         say(f"  address: {new} only, because this machine is directly on the internet ({here['public'][0]}); FAMILY_BIND in .env")
+    return change
+
+
+def fit_ports(env: dict[str, str]) -> dict[str, str]:
+    """Other ports for this stack where something else on this machine uses them."""
+    change = {}
     if "net" not in running_services():  # otherwise the ports are in use by this very stack
-        taken = {int(p) for p in re.findall(r"^tcp\s.*?:(\d+)\s", helper("--network", "host", script="netstat -tln"), re.M)}
+        taken = ports_in_use()
         for key, default in (("FAMILY_PORT", 8080), ("WEBAPP_PORT", 9121), ("ADMIN_PORT", 9120)):
             port = old = int(env.get(key) or default)
             while port in taken:
@@ -2353,9 +2542,14 @@ def data_folder_problem(folder: Path) -> str:
     return ""
 
 
+def on_docker_desktop() -> bool:
+    """There, containers run in a VM: they see neither this machine's network nor a disk that is fit for databases."""
+    return "Docker Desktop" in text(docker("info", "--format", "{{.OperatingSystem}}"))
+
+
 def choose_storage(docker_storage: bool) -> tuple[dict[str, str | None], list[str]]:
     """Where a new stack keeps its data: DATA_DIR for .env, and the compose files that go with it."""
-    if not docker_storage and "Docker Desktop" in text(docker("info", "--format", "{{.OperatingSystem}}")):
+    if not docker_storage and on_docker_desktop():
         say("  data: in Docker Desktop's own storage (it can't keep databases in a folder of this machine)")
         docker_storage = True
     files = [f for f in compose_files(read_env()) if f != DATA_DIR_FILE]
@@ -2376,16 +2570,22 @@ def choose_storage(docker_storage: bool) -> tuple[dict[str, str | None], list[st
     return {"DATA_DIR": str(folder)}, [files[0], DATA_DIR_FILE, *files[1:]]
 
 
-def refuse_other_stack() -> None:
-    """Only one hermes-family can run on a machine; stop before touching one from another folder."""
-    rows = text(docker("ps", "-a", "--filter", "label=com.docker.compose.project=hermes-family",
-                       "--format", '{{.Label "com.docker.compose.project.working_dir"}}'))
+def other_folder(label: str) -> str:
+    """Another folder on this machine that containers with this label were set up from; "" when there is none."""
+    rows = text(docker("ps", "-a", "--filter", f"label={label}", "--format", '{{.Label "com.docker.compose.project.working_dir"}}'))
     for folder in {line.strip() for line in rows.splitlines()} - {"", "/work", str(ROOT)}:
         if helper("--mount", f"type=bind,src={folder},dst=/a,readonly", "--mount", f"type=bind,src={ROOT},dst=/b,readonly",
                   script="[ /a -ef /b ] && echo same").strip() != "same":  # through a link it has another name
-            die(f"this machine already has a hermes-family stack, set up from {folder}. Restore into that folder, or\n"
-                f"remove that stack first. This deletes its chats and files:\n    cd {shlex.quote(folder)} && docker compose down -v\n"
-                "and then the data/ folder in there, if it has one.")
+            return folder
+    return ""
+
+
+def refuse_other_stack() -> None:
+    """Only one hermes-family can run on a machine; stop before touching one from another folder."""
+    if folder := other_folder("com.docker.compose.project=hermes-family"):
+        die(f"this machine already has a hermes-family stack, set up from {folder}. Restore into that folder, or\n"
+            f"remove that stack first. This deletes its chats and files:\n    cd {shlex.quote(folder)} && docker compose down -v\n"
+            "and then the data/ folder in there, if it has one.")
 
 
 def disk(*mount: str, folder: str = "/") -> tuple[int, int]:
@@ -2394,15 +2594,16 @@ def disk(*mount: str, folder: str = "/") -> tuple[int, int]:
     return (int(row[-1][0]) * 1024, int(row[-1][1]) * 1024) if row else (0, 0)
 
 
-def check_space(data: int, new: bool, data_dir: str | None) -> None:
-    images = 6_000_000_000 if new else 0  # Hermes and the helper images; the sandbox image is with the data
-    data += 5_000_000_000 if new else 0
+def check_space(data: int, hermes: list[str], data_dir: str | None, sandboxes: bool = False) -> None:
+    """`hermes`: the images that this needs; only what isn't here yet takes space. `sandboxes`: their image, which is with the data."""
+    images = sum(7_500_000_000 for image in dict.fromkeys(hermes) if docker("image", "inspect", image, check=False).returncode != 0)
+    data += 5_000_000_000 if sandboxes else 0
     docker_disk = disk()
     data_disk = disk("-v", f"{data_dir}:/data:ro", folder="/data") if data_dir else docker_disk
     needs = [(docker_disk, images + data)] if data_disk == docker_disk else [(docker_disk, images), (data_disk, data)]
     for (size, free), need in needs:
         if size and free < need + LOW_DISK:
-            die(f"not enough disk space: this needs about {need / 1e9:.0f} GB free and there are {free / 1e9:.0f} GB "
+            die(f"not enough disk space: this needs about {(need + LOW_DISK) / 1e9:.0f} GB free and there are {free / 1e9:.0f} GB "
                 f"({'in ' + data_dir if data_dir and need == data else 'where Docker keeps its data'})")
 
 
@@ -2410,8 +2611,8 @@ def settings_from(theirs: str, ours: dict[str, str | None]) -> str:
     """The backup's .env with this machine's own values for whatever belongs to the machine. Each key ends up
     there once: Compose would use the last of two, and accepts forms that are easy to miss."""
     lines, seen = [], set()
-    raw = {found[1]: found[2].strip() for line in theirs.splitlines() if (found := ENV_LINE.match(line))}
-    for line in theirs.splitlines():
+    raw = {found[1]: found[2].strip() for line in lines_of(theirs) if (found := ENV_LINE.match(line))}
+    for line in lines_of(theirs):
         key = found[1] if (found := ENV_LINE.match(line)) else None
         if key is None:
             lines.append(line)
@@ -2423,6 +2624,13 @@ def settings_from(theirs: str, ours: dict[str, str | None]) -> str:
     return "\n".join([*lines, *[f"{k}={v}" for k, v in ours.items() if k not in seen and v is not None]]) + "\n"
 
 
+def of_accounts(env: dict[str, str]) -> dict[str, str]:
+    """The lines of .env that belong to the separate accounts of this folder, if there are any."""
+    names = [key[5:] for key in env if key.startswith("PORT_")]
+    own = {f"{key}_{name}" for key in ACCOUNT_KEYS for name in names} | {"ACCOUNTS_DIR", "ACCOUNT_MEMORY"}
+    return {key: value for key, value in env.items() if names and (key in own or key.startswith("PHONE_"))}
+
+
 # --- restore -------------------------------------------------------------------
 
 
@@ -2430,12 +2638,21 @@ def version_number(version: str) -> list[int]:
     return [int(n) for n in re.findall(r"\d+", version)[:3]]
 
 
-def get_hermes(wanted: dict, tag: str) -> str:
-    """Download the Hermes version a backup was made with. Returns HERMES_DIGEST for .env ("" = whatever the tag
-    gives)."""
+def hermes_image(wanted: dict, tag: str, variant: str = "") -> str:
+    """The image with the Hermes version a backup was made with, or that of the tag: these compose files need Hermes 1.0.
+    An older kind of backup has no digest, but each version has its own tag."""
     name, version, digest = "nousresearch/hermes-agent", wanted.get("version", "unknown"), wanted.get("digest", "")
-    # An older kind of backup has no digest, but each version has its own tag. These compose files need Hermes 1.0.
-    exact = f"{name}@{digest}" if re.fullmatch("sha256:[0-9a-f]{64}", digest) else f"{name}:v{version}"
+    if version_number(version) < [1]:
+        return f"{name}:{tag}{variant}"
+    return f"{name}@{digest}" if re.fullmatch("sha256:[0-9a-f]{64}", digest) else f"{name}:v{version}{variant}"
+
+
+def get_hermes(wanted: dict, tag: str, variant: str = "") -> str:
+    """Download the Hermes version a backup was made with. Returns HERMES_DIGEST for .env ("" = whatever the tag
+    gives). `variant`: "-desktop" for the image with a Screen, of which `wanted` then has no digest."""
+    name, version, digest = "nousresearch/hermes-agent", wanted.get("version", "unknown"), wanted.get("digest", "")
+    exact = hermes_image(wanted, tag, variant)
+    tag += variant
     if version_number(version) >= [1]:
         say(f"getting Hermes {version}, the version in the backup...")
         if (docker("image", "inspect", exact, check=False).returncode == 0
@@ -2493,9 +2710,13 @@ def data_differences(wanted: dict[str, dict], found: dict[str, dict]) -> list[st
 
 def used_since(restored: dict) -> list[str]:
     """What people wrote on a copy on hold since it was restored, or since its final backup."""
-    then, now = restored.get("bots") or {}, count_data()
-    return [f"{bot_label(bot)}: {n['messages'] - then.get(bot, {}).get('messages', 0)} messages" for bot, n in now.items()
-            if n["messages"] > then.get(bot, {}).get("messages", 0)]
+    then, found = restored.get("bots") or {}, []
+    for bot, now in count_data().items():
+        if not now["intact"]:
+            found.append(f"{bot_label(bot)}: unknown, its chats can't be read")
+        elif (new := now["messages"] - then.get(bot, {}).get("messages", 0)) > 0:
+            found.append(f"{bot_label(bot)}: {new} message{'s' * (new != 1)}")
+    return found
 
 
 def read_restored() -> dict:
@@ -2505,13 +2726,36 @@ def read_restored() -> dict:
         return {}
 
 
+def finish_restore() -> str:
+    """The command that a restore needs which was cut off here, by a power cut for example; or nothing."""
+    file = read_restored().get("restoring")
+    return f"{CMD} restore {shlex.quote(file)} {ACCOUNT.get('ACCOUNT', '')}".rstrip() if file else ""
+
+
+def refuse_unfinished() -> None:
+    """Half of a backup must never start."""
+    if again := finish_restore():
+        die(f"a restore was cut off here, so the data is not complete. Run it again:\n    {again}")
+
+
+def note_unfinished(file: str | None) -> None:
+    """Until `settle`, or until everything is as it was before."""
+    left = {key: value for key, value in read_restored().items() if key != "restoring"}
+    write_private(RESTORED_FILE, json.dumps({**left, **({"restoring": file} if file else {})}, indent=1))
+
+
+def undo_swap(folders: list[str]) -> bool:
+    return all([docker("exec", "-u", "0", data_tools_name(), "/opt/hermes/.venv/bin/python", "-c", SWAP, "out", folder,
+                       check=False).returncode == 0 for folder in folders])
+
+
 def find_settings(backup: Backup) -> tuple[str, str]:
     """(.env, family.toml) that belong to a backup: inside it, or for the older kind beside it or here."""
     if backup.tar:
         return backup.read("env"), backup.read("family.toml")
     for folder in (backup.path.parent, backup.path.parent.parent, ROOT):
         env, family = folder / ".env", folder / "family.toml"
-        if family.is_file() and env.is_file() and "ADMIN_PASSWORD" in parse_env(env.read_text(encoding="utf-8").splitlines()):
+        if family.is_file() and env.is_file() and "ADMIN_PASSWORD" in parse_env(lines_of(env.read_text(encoding="utf-8"))):
             say(f"  this older kind of backup has no settings in it; using .env and family.toml from {folder}")
             return env.read_text(encoding="utf-8"), family.read_text(encoding="utf-8")
     die(f"{backup.path.name} is an older kind of backup, without .env and family.toml. Copy both from the old machine's\n"
@@ -2566,19 +2810,21 @@ def cmd_restore(args: argparse.Namespace) -> None:
 
     storage, files = ({}, compose_files(env)) if installed else choose_storage(args.docker_storage)
     size = int(old.get("bytes") or backup.path.stat().st_size * 3)
-    check_space(size, not installed, storage.get("DATA_DIR") or env.get("DATA_DIR"))
-    digest = get_hermes(old.get("hermes", {}), parse_env(new_env.splitlines()).get("HERMES_TAG") or env.get("HERMES_TAG") or "latest")
+    theirs = parse_env(lines_of(new_env))
+    wanted = old.get("hermes", {}), theirs.get("HERMES_TAG") or env.get("HERMES_TAG") or "latest"
+    check_space(size, [hermes_image(*wanted)], storage.get("DATA_DIR") or env.get("DATA_DIR"), sandboxes=not installed)
+    digest = get_hermes(*wanted)
     settings: dict[str, str | None] = {"HERMES_DIGEST": digest or None}
     if new_env:
-        theirs = parse_env(new_env.splitlines())
         mine = {k: env.get(k) for k in MACHINE_KEYS if installed} | storage
         # An address that was only a stand-in (this machine alone) is worked out again from the backup's.
         for key in ("BIND_IP", "FAMILY_BIND", "ADMIN_BIND", "FAMILY_PORT", "WEBAPP_PORT", "ADMIN_PORT"):
             if mine.get(key) in (None, "", "127.0.0.1") and not (installed and theirs.get(key) == VM_ADDRESS):
                 mine[key] = theirs.get(key)
-        mine |= fit_addresses({k: v for k, v in mine.items() if v})
+        known = {k: v for k, v in mine.items() if v}
+        mine |= fit_addresses(known) | fit_ports(known)
         mine["STACK_ID"] = env["STACK_ID"] if installed and "STACK_ID" in env else secrets.token_hex(16)
-        settings = {**dict.fromkeys(MACHINE_KEYS), **mine, **settings}
+        settings = {**dict.fromkeys(MACHINE_KEYS), **mine, **settings, **of_accounts(env)}
     before = (ENV_FILE.read_text(encoding="utf-8"), FAMILY_FILE.read_text(encoding="utf-8")) if ENV_FILE.exists() else None
 
     def use_settings() -> None:
@@ -2589,15 +2835,19 @@ def cmd_restore(args: argparse.Namespace) -> None:
                 for name, content in zip((".env", "family.toml"), before):
                     write_private(kept / name, content)
             write_private(ENV_FILE, settings_from(new_env, settings))
-            write_private(FAMILY_FILE, new_family)
+            if of_accounts(env):  # family.toml is theirs too, and they may have changed it since
+                here = load_family(require_members=False)["member"]
+                write_members([*here, *[m for m in tomllib.loads(new_family).get("member", []) if m["name"] not in [h["name"] for h in here]]])
+            else:
+                write_private(FAMILY_FILE, new_family)
         else:
             set_env(settings)
         use_compose_files([*[f for f in files if f != HOLD_FILE], *([HOLD_FILE] if hold else [])])
 
     restored = {"backup": backup.path.name, "restored_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                 "manifest": old, "same": "bots" in old,
-                "old_addresses": old.get("addresses") or [a for a in (parse_env(new_env.splitlines()).get("BIND_IP"),) if a],
-                "old_port": parse_env(new_env.splitlines()).get("WEBAPP_PORT") or "9121"}
+                "old_addresses": old.get("addresses") or [a for a in (theirs.get("BIND_IP"),) if a],
+                "old_port": theirs.get("WEBAPP_PORT") or "9121"}
     replaced, was_running, in_place = None, "gateway" in running_services(), False
 
     def settle(found: dict[str, dict]) -> None:  # the data is in: from here on nothing is undone
@@ -2615,9 +2865,10 @@ def cmd_restore(args: argparse.Namespace) -> None:
         if replaced:
             say(f"  {replaced}")
             Backup(replaced).check()
-            check_space(size, False, env.get("DATA_DIR"))  # with what is left now
+            check_space(size, [], env.get("DATA_DIR"))  # with what is left now
         if not installed:
             use_settings()   # on hold and with the data in its place, before Docker creates anything
+            note_unfinished(str(backup.path))
         elif hold:
             set_hold(True)
         say("\nunpacking...")
@@ -2630,6 +2881,8 @@ def cmd_restore(args: argparse.Namespace) -> None:
     except BaseException:
         if in_place:
             say(f"\nThe backup's data is in place, but starting everything did not finish. To go on:\n    {from_outside('apply')}")
+        elif installed and read_restored().get("restoring"):
+            say("\nNot everything could be put back, so Hermes stays off. To go on, run the same command again.")
         elif installed:
             with uninterrupted():
                 for file, content in zip((ENV_FILE, FAMILY_FILE), before):
@@ -2664,22 +2917,25 @@ def put_data_in(backup: Backup, settle) -> None:
     it final; whatever goes wrong before that, everything is put back as it was."""
     folders = {member: DATA_SETS[member] for member in DATA_SETS if member in backup.files}
     running: list[str] = []
+    cut_off = read_restored().get("restoring")
     tidy()
     try:
         for member, (folder, label) in folders.items():
-            in_tools("sh", "-c", 'mkdir -p "$1/.restore/new" && chmod 700 "$1/.restore" && cd "$1/.restore/new" &&'
+            in_tools("sh", "-c", 'mkdir "$1/.restore" "$1/.restore/new" && chmod 700 "$1/.restore" && cd "$1/.restore/new" &&'
                                  ' chown --reference="$1" . && chmod --reference="$1" .', "sh", folder)
-            unpack(backup, member, label, "exec", "-i", DATA_TOOLS, "tar", "-C", f"{folder}/.restore/new",
+            unpack(backup, member, label, "exec", "-i", data_tools_name(), "tar", "-C", f"{folder}/.restore/new",
                    "--numeric-owner", "-xpzf", "-")
         if backup.tar:
             sandbox_host_sh('rm -rf "$1"; mkdir -p "$1" && chmod 700 "$1"', ARRIVED)
             unpack(backup, "browsers.tar.gz", "browser logins and downloads", "compose", "exec", "-T", "sandbox-host",
                    "tar", "-C", ARRIVED, "-xzf", "-")
+        close_browsers([cid for cid, _ in sandboxes("running")])
         compose("stop", "door", "gateway", "door-auth", *(["signal"] if signal_enabled(read_env()) else []), check=False)
         unpause_sandboxes()
         running = [cid for cid, _ in sandboxes("running")]
         if boxes := [cid for cid, _ in sandboxes()]:
             sandbox_docker("stop", "-t", "15", *boxes)
+        note_unfinished(str(backup.path))
         for folder, _ in folders.values():
             tools_python(SWAP, "in", folder)
         found = count_data()
@@ -2695,8 +2951,8 @@ def put_data_in(backup: Backup, settle) -> None:
                 say(f"  warning: the browser logins and downloads of the backup can't be put back: {moved or 'no answer'}")
     except BaseException:
         with uninterrupted():
-            for folder, _ in folders.values():
-                tools_python(SWAP, "out", folder, check=False)
+            if undo_swap([folder for folder, _ in folders.values()]):
+                note_unfinished(cut_off)
             sandbox_host_sh('rm -rf "$1"', ARRIVED)
             if running:
                 sandbox_docker("start", *running)
@@ -2710,7 +2966,8 @@ def put_data_in(backup: Backup, settle) -> None:
 def switched_off() -> str:
     """Says so when a final backup turned this machine off for good."""
     backup = read_restored().get("final_backup")
-    return f"The final backup {backup} switched this machine off; leave it off. To come back to it: {CMD} go-live" if (
+    what, name = ("this account", f" {ACCOUNT['ACCOUNT']}") if ACCOUNT else ("this machine", "")
+    return f"The final backup {backup} switched {what} off; leave it off. To come back to it: {CMD} go-live{name}" if (
         backup and held(read_env())) else ""
 
 
@@ -2724,63 +2981,54 @@ def confirm(question: str, word: str) -> None:
         die("cancelled, nothing was changed")
 
 
-def cmd_go_live(args: argparse.Namespace) -> None:
-    survive_hangup()
-    refuse_if_busy()
-    env, restored = read_env(), read_restored()
-    if not held(env):
-        say("This machine is live already. Checking it:\n")
-        sys.exit(0 if check_everything() else 1)
-    manifest, own_id = restored.get("manifest") or {}, env.get("STACK_ID", "")
-    final = bool(manifest.get("final")) and not restored.get("went_live")
-
-    say("looking for the other machine...")
+def other_machine(restored: dict, own_id: str) -> str:
+    """Where Hermes still answers on the machine that a backup came from; "" when it doesn't."""
     here = sum(machine_addresses().values(), [])
     port = restored.get("old_port") or "9121"
     old = [f"http://{ip}:{port}" for ip in restored.get("old_addresses") or [] if ip not in here]
-    shared = [route["url"] for route in (manifest.get("https") or []) + (https_addresses(env) or [])]
+    shared = [route["url"] for route in ((restored.get("manifest") or {}).get("https") or []) + (https_addresses(read_env()) or [])]
     answers = who_answers(*old, *dict.fromkeys(shared))
     # An https address can lead to anything that is up; only another family's ID there means the other machine.
-    alive = [url for url, who in answers.items() if who not in ("", own_id) and (who != "other" or url in old)]
-    if alive and not args.force:
-        die(f"Hermes still answers on the other machine ({alive[0]}). It must be off first: Signal loses messages and every\n"
-            "Routine runs twice when both are live. On that machine run:\n"
-            "    ./family backup --final\n"
-            "It keeps that machine off. Then restore that file here, so nothing is left behind, or run this again to go live\n"
-            "without its newest chats. (If something else answers there: --force.)")
-    if not final and not args.force:
-        if restored.get("final_backup"):
-            say(f"\nThis machine was switched off by a final backup ({restored['final_backup']}). If the other machine went live\n"
-                "since, its newer chats are only there. Turn it off with `./family backup --final` there, and restore that file\n"
-                "here to bring them along.")
-        elif manifest:
-            say(f"\nThe backup this copy was made from ({restored.get('backup')}) is not a final one: whatever happened on the old\n"
-                "machine after it is not here, and that machine may still be on. Turn it off with `./family backup --final` there,\n"
-                "and restore that file here to bring everything along.")
-        confirm("\nIs the other machine off, and should this one take over with what it has?", "go live")
+    return next((url for url, who in answers.items() if who not in ("", own_id) and (who != "other" or url in old)), "")
 
-    say("turning everything on...")
-    compose("stop", "door", "gateway", "door-auth", check=False)
-    try:
-        with data_tools():
-            tidy()
-            # After a final backup, a Routine that was missed during the move still runs, late. Otherwise the other
-            # machine ran it already: skip those, also the ones that were never paused here (going back).
-            if not final:
-                in_tools("family-hold", check=False)
-            done = last_json(in_tools("family-hold", "resume", *([] if final else ["--skip-missed"]), check=False), {})
-        failed = {bot: r["error"] for bot, r in done.items() if "error" in r}
-        if (failed or not done) and not args.force:
-            die("not everything could be turned on again:\n  " + ("\n  ".join(f"{bot_label(b)}: {e}" for b, e in failed.items())
-                or "no answer") + "\nThis copy stays on hold. Add --force to go live without these.")
-        set_hold(False)
-    finally:
-        with uninterrupted():
-            compose("up", "-d", "--build", "--remove-orphans", quiet=False, check=False)
-    restored["went_live"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
-    write_private(RESTORED_FILE, json.dumps(restored, indent=1))
-    wait_for_gateway()
-    configure_signal(env)
+
+STILL_ON = """It must be off first: Signal loses messages and every
+Routine runs twice when both are live. On that machine run:
+    {back_up}
+It keeps that machine off. Then restore that file here, so nothing is left behind, or run this again to go live
+without its newest chats. (If something else answers there: --force.)"""
+
+
+def confirm_takeover(restored: dict, back_up: str = "./family backup --final") -> None:
+    """For a copy that isn't from a final backup: newer chats may be on the other machine, and it may still be on."""
+    if restored.get("final_backup"):
+        say(f"\nThis machine was switched off by a final backup ({restored['final_backup']}). If the other machine went live\n"
+            f"since, its newer chats are only there. Turn it off with `{back_up}` there, and restore that file\n"
+            "here to bring them along.")
+    elif restored.get("manifest"):
+        say(f"\nThe backup this copy was made from ({restored.get('backup')}) is not a final one: whatever happened on the old\n"
+            f"machine after it is not here, and that machine may still be on. Turn it off with `{back_up}` there,\n"
+            "and restore that file here to bring everything along.")
+    confirm("\nIs the other machine off, and should this one take over with what it has?", "go live")
+
+
+def resume_everything(final: bool, force: bool) -> dict[str, dict]:
+    """Undo the hold in every bot's data, while Hermes is off. What each bot had waiting."""
+    with data_tools():
+        tidy()
+        # After a final backup, a Routine that was missed during the move still runs, late. Otherwise the other
+        # machine ran it already: skip those, also the ones that were never paused here (going back).
+        if not final:
+            in_tools("family-hold", check=False)
+        done = last_json(in_tools("family-hold", "resume", *([] if final else ["--skip-missed"]), check=False), {})
+    failed = {bot: r["error"] for bot, r in done.items() if "error" in r}
+    if (failed or not done) and not force:
+        die("not everything could be turned on again:\n  " + ("\n  ".join(f"{bot_label(b)}: {e}" for b, e in failed.items())
+            or "no answer") + "\nThis copy stays on hold. Add --force to go live without these.")
+    return done
+
+
+def tell_resumed(done: dict[str, dict], final: bool) -> None:
     for bot, result in done.items():
         for name, due in result.get("late", []):
             say(f"  {bot_label(bot)}: '{name}' was due {clock(due)}, during the move; it runs now")
@@ -2794,6 +3042,39 @@ def cmd_go_live(args: argparse.Namespace) -> None:
         if result.get("sign_ins") and not final:
             say(f"  {bot_label(bot)}: a service or model that needs a web sign-in may ask for it again, because the other machine\n"
                 "    has renewed it since")
+
+
+def cmd_go_live(args: argparse.Namespace) -> None:
+    survive_hangup()
+    refuse_if_busy()
+    refuse_unfinished()
+    env, restored = read_env(), read_restored()
+    if not held(env):
+        say("This machine is live already. Checking it:\n")
+        sys.exit(0 if check_everything() else 1)
+    refuse_beside_accounts()
+    manifest = restored.get("manifest") or {}
+    final = bool(manifest.get("final")) and not restored.get("went_live")
+
+    say("looking for the other machine...")
+    if (url := other_machine(restored, env.get("STACK_ID", ""))) and not args.force:
+        die(f"Hermes still answers on the other machine ({url}). " + STILL_ON.format(back_up="./family backup --final"))
+    if not final and not args.force:
+        confirm_takeover(restored)
+
+    say("turning everything on...")
+    compose("stop", "door", "gateway", "door-auth", check=False)
+    try:
+        done = resume_everything(final, args.force)
+        set_hold(False)
+    finally:
+        with uninterrupted():
+            compose("up", "-d", "--build", "--remove-orphans", quiet=False, check=False)
+    restored["went_live"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    write_private(RESTORED_FILE, json.dumps(restored, indent=1))
+    wait_for_gateway()
+    configure_signal(env)
+    tell_resumed(done, final)
     say("")
     ok = check_everything()
     say("\nThis machine is live." if ok else "\nThis machine is live, with the problems above.")
@@ -2877,7 +3158,7 @@ def check_services(env: dict[str, str], restored: dict):
     good = {service for service, state, health in rows if state == "running" and health in ("", "healthy")}
     if bad := sorted(expected - good):
         yield ("fail", f"Services: {', '.join(bad)} not running", f"Start them: {CMD} apply",
-               f"If that doesn't help, see what is wrong: docker compose logs --tail 30 {bad[0]}")
+               f"If that doesn't help, see what is wrong: {by_hand('logs --tail 30 ' + bad[0])}")
     if "gateway" not in good:
         return
     now = str(last_json(text(compose("exec", "-T", "gateway", "sh", "-c", "tr -d '\\n' < /opt/data/gateway_state.json",
@@ -2902,6 +3183,21 @@ def check_data(restored: dict):
         yield ("ok", f"Data intact: {totals(bots)}")
 
 
+def no_way_to(server: str) -> str:
+    """What to do when a bot gets no connection to its model server."""
+    if re.match(r"localhost:|127\.|\[::1\]", server):
+        return " There, that address is the container itself. Use the one that this machine has in the network."
+    in_vm = read_env().get("BIND_IP") == VM_ADDRESS
+    if not ACCOUNT:
+        return (" On your own network? Then on the machine the VM runs on: sudo hermes-vm allow ADDRESS:PORT" if in_vm
+                else " Does it only let the old machine in?")
+    if server in ACCOUNT["ACCOUNT_ALLOW"].split(","):
+        return (f" This account may reach it. Does the VM? On the machine it runs on: sudo hermes-vm allow {server}" if in_vm
+                else " This account may reach it, so look at the server itself.")
+    return (f" On your own network? An account only reaches the internet until you open an address for it: {CMD} allow {ACCOUNT['ACCOUNT']} {server}"
+            + (f", and on the machine the VM runs on: sudo hermes-vm allow {server}" if in_vm else ""))
+
+
 def check_models(bots: list[str]) -> tuple[list[tuple], set[str]]:
     """Rows about the model servers, and the bots that can't get an answer from theirs."""
     with ThreadPoolExecutor(4) as pool:
@@ -2910,6 +3206,8 @@ def check_models(bots: list[str]) -> tuple[list[tuple], set[str]]:
     for bot, a in answers.items():
         said, url = a.get("server_error") or a.get("error") or "", a.get("url") or ""
         host = re.sub(r"^https?://([^/]+).*", r"\1", url) or a.get("provider") or "?"
+        if ACCOUNT and url and ":" not in host:  # as its firewall wants it
+            host += ":443" if url.startswith("https") else ":80"
         code = (re.search(r"HTTP Error (\d+)", said) or ["", ""])[1]
         problem = ("no model is set" if not a.get("model") and not a.get("error")
                    else "" if code in ("401", "403", "404", "405")  # it is there; whether it works, the replies tell
@@ -2922,9 +3220,7 @@ def check_models(bots: list[str]) -> tuple[list[tuple], set[str]]:
     for (host, problem), users in servers.items():
         if problem:
             rows.append(("fail", f"Model server {host}: {problem}", f"Used by {names(users)}."
-                         + ("" if "no connection" not in problem else
-                            " On your own network? Then on the machine the VM runs on: sudo hermes-vm allow ADDRESS:PORT"
-                            if read_env().get("BIND_IP") == VM_ADDRESS else " Does it only let the old machine in?")))
+                         + (no_way_to(host) if "no connection" in problem else "")))
     if good := sorted({host for host, problem in servers if not problem}):
         rows.append(("ok", f"Model server answers from this machine ({', '.join(good)})"))
     return rows, dead
@@ -2948,17 +3244,18 @@ def ask_bot(bot: str) -> str:
     return f"no proper reply ({without_secrets(said)[-160:] or f'exit code {done.returncode}'})"
 
 
-def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: dict):
+def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: dict, script: str, told: dict | None):
     had_logins, since = set((restored.get("manifest") or {}).get("browsers") or []), time.time() - 60
-    waiting = set(saved_browser_profiles())
+    waiting = set() if ACCOUNT else set(saved_browser_profiles())
 
     def one(bot: str) -> list[str]:
         reply = ask_bot(bot) if bot not in dead | signed_in else ""
-        problems, r = [reply] if reply else [], check_script("bot.py", bot, timeout=300)
+        problems, r = [reply] if reply else [], check_script(script, bot, told, timeout=300)
         if "error" in r:
-            return [*problems, f"its sandbox could not be checked ({r['error']})"]
-        problems += [f"{what}: {r[key]}" for key, what in (("sandbox", "sandbox"), ("files", "files"), ("screen", "Screen"))
-                     if r[key] not in ("ok", "not checked")]
+            return [*problems, f"its {'terminal' if ACCOUNT else 'sandbox'} could not be checked ({r['error']})"]
+        problems += [f"{what}: {r[key]}" for key, what in (("sandbox", "sandbox"), ("terminal", "terminal"), ("files", "files"),
+                                                           ("screen", "Screen"), ("locks", "settings"))
+                     if r.get(key, "ok") not in ("ok", "not checked")]
         if bot in waiting:
             problems.append(f"its browser logins from the backup are not back in place yet; this does it: {CMD} apply")
         elif bot in had_logins and r["browser_profile"] is False:
@@ -2988,7 +3285,12 @@ def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: d
         yield ("held", f"Files and Screens work ({names(waiting)}); replies wait for go-live, with the web sign-in of their model")
 
 
-def check_doors(env: dict[str, str], members: list[str], bots: list[str]):
+def check_doors(env: dict[str, str], bots: list[str]):
+    try:
+        members = [m["name"] for m in load_family(require_members=False)["member"]]
+    except (Exception, SystemExit) as e:
+        yield ("fail", "family.toml can't be read, so no member's sign-in is checked", str(e)[:400])
+        members = []
     mine = ["hub", *[m for m in members if m in bots]]
     r = check_script("doors.py", stdin={
         "a2a_port": A2A_PORT, "wait": 60,
@@ -3008,22 +3310,23 @@ def check_doors(env: dict[str, str], members: list[str], bots: list[str]):
 
 
 def check_autonomy(env: dict[str, str], live: dict):
-    until = time.monotonic() + 180
-    while live.get("gateway") == "starting" and time.monotonic() < until:  # it tries one app after the other, up to 45 s each
+    begun, patience = time.monotonic(), {"starting": 180, "not running": 60}
+    # It tries one app after the other, up to 45 s each. And just after a restart it has not said yet that it runs.
+    while time.monotonic() < begun + patience.get(live.get("gateway"), 0):
         time.sleep(5)
         live = check_script("live.py")
     if "error" in live or live.get("gateway") not in ("running", "degraded", "starting"):  # degraded: an app is off
         yield ("fail", f"Signal and Routines could not be checked ({live.get('error') or live.get('gateway')})")
         return
     if live["all_paused"]:
-        yield ("fail", "Hermes is paused: no bot answers and no Routine runs", "End that: docker compose exec gateway hermes resume")
+        yield ("fail", "Hermes is paused: no bot answers and no Routine runs", f"End that: {by_hand('exec gateway hermes resume')}")
     bots, on = live["bots"], live["routines_on"] + live["timers_on"]
     paused = sum(b["routines"].get("held", 0) for b in bots.values())
     broken = [b for b, i in bots.items() if "error" in i or "error" in i["routines"]]
     if held(env):
         if live["messaging_on"] or live["stray_locks"]:
             yield ("fail", "A messaging app is on, though this copy is on hold: "
-                   + ", ".join(live["messaging_on"] or live["stray_locks"]), "Stop this copy until that is solved: docker compose stop gateway")
+                   + ", ".join(live["messaging_on"] or live["stray_locks"]), f"Stop this copy until that is solved: {by_hand('stop gateway')}")
         else:
             yield ("held", f"Signal and Routines: off until `{CMD} go-live`"
                    + (f" ({paused} Routine{'s' * (paused != 1)} paused)" if paused else ""),
@@ -3043,7 +3346,7 @@ def check_autonomy(env: dict[str, str], live: dict):
                 for app in deaf:
                     del states[app]
                 yield ("fail", "The signal service runs, but gives no answer about its accounts",
-                       f"Restart it: docker compose restart signal. Then: {CMD} signal status")
+                       f"Restart it: {by_hand('restart signal')}. Then: {CMD} signal status")
             for bot, settings in signal_profiles().items() if "result" in answer else ():
                 if settings.get("SIGNAL_ACCOUNT") and settings["SIGNAL_ACCOUNT"] not in known:
                     states.pop(f"{bot_label(bot)}'s signal", None)
@@ -3079,10 +3382,7 @@ def check_address(env: dict[str, str], restored: dict):
         yield ("fail", f"Something else, or this stack from before an update, answers at {webapp}", f"Run {CMD} apply")
     else:
         yield ("fail", f"The Webapp does not answer at {webapp}", f"Is {ip} still this machine's address (BIND_IP in .env)?")
-    # Docker can't open a Tailscale address that isn't there yet, and after a reboot it often starts first.
-    if address_kind(ip) == "Tailscale" and helper("--network", "host", script="cat /proc/sys/net/ipv4/ip_nonlocal_bind").strip() == "0":
-        yield ("you", "Reboots: Docker can start before Tailscale has its address, and Hermes then stays off. To rule that out, once:",
-               "echo net.ipv4.ip_nonlocal_bind=1 | sudo tee /etc/sysctl.d/99-hermes-family.conf && sudo sysctl --system")
+    yield from check_reboot(ip)
     if ip == VM_ADDRESS:  # Tailscale runs outside the VM, and the firewall there keeps the VM away from it
         for route in before:
             if held(env) and not manifest.get("final"):
@@ -3116,6 +3416,13 @@ def check_address(env: dict[str, str], restored: dict):
             yield ("you", f"{route['url']} gives no answer from this machine; try it on a phone")
 
 
+def check_reboot(ip: str):
+    """Docker can't open a Tailscale address that isn't there yet, and after a reboot it often starts first."""
+    if address_kind(ip) == "Tailscale" and helper("--network", "host", script="cat /proc/sys/net/ipv4/ip_nonlocal_bind").strip() == "0":
+        yield ("you", "Reboots: Docker can start before Tailscale has its address, and Hermes then stays off. To rule that out, once:",
+               "echo net.ipv4.ip_nonlocal_bind=1 | sudo tee /etc/sysctl.d/99-hermes-family.conf && sudo sysctl --system")
+
+
 def move_https(route: dict, target: str, here: str = "this machine") -> list[str]:
     if not route["service"]:
         change = "contains the old machine's name, so it changes" if here == "this machine" else (
@@ -3138,63 +3445,73 @@ def check_private():
         yield ("you", "Every user of this machine can read the passwords in .env", f"chmod 600 {ENV_FILE}")
 
 
-def check_everything() -> bool:
-    """Go through every moving part and print the checklist. False when something doesn't work."""
-    env, restored, seen = read_env(), read_restored(), set()
+def rows_of(what: str, check, *args) -> list[tuple]:
+    try:
+        return list(check(*args))
+    except (Exception, SystemExit) as e:  # one check that breaks must not hide the others
+        return [("fail", f"{what}: this check broke off", without_secrets(f"{type(e).__name__}: {e}")[:400])]
+
+
+def print_rows(rows) -> bool:
+    """False when something in them doesn't work."""
+    fine = True
+    for state, what, *advice in rows:
+        fine &= state != "fail"
+        say(f"{f'[{state}]':<7} {what}")
+        for line in advice:
+            say(f"          {line}")
+    return fine
+
+
+def stack_checks(env: dict[str, str], restored: dict, bots: list[str], live: dict) -> list[tuple]:
+    """What the shared stack has beside its bots: (what it is, the check, what that needs to know)."""
+    return [("Sign-in", check_doors, env, bots), ("Signal and Routines", check_autonomy, env, live),
+            ("Address", check_address, env, restored), ("Private files", check_private)]
+
+
+def check_everything(others=stack_checks, script: str = "bot.py", told: dict | None = None) -> bool:
+    """Go through every moving part and print the checklist. False when something doesn't work. `script` looks at one
+    bot from the inside, and gets `told`."""
+    env, restored, fine = read_env(), read_restored(), []
+    if again := finish_restore():
+        return print_rows([("fail", "A restore was cut off here, so the data is not complete, and Hermes stays off", f"Run it again: {again}")])
     if (off := switched_off()) and "gateway" not in running_services():
         say(f"[held]  {off}")
         return True
 
     def show(rows) -> None:
-        for state, what, *advice in rows:
-            seen.add(state)
-            say(f"{f'[{state}]':<7} {what}")
-            for line in advice:
-                say(f"          {line}")
-
-    def rows_of(what: str, check, *args) -> list[tuple]:
-        try:
-            return list(check(*args))
-        except (Exception, SystemExit) as e:  # one check that breaks must not hide the others
-            return [("fail", f"{what}: this check broke off", without_secrets(f"{type(e).__name__}: {e}")[:400])]
+        fine.append(print_rows(rows))
 
     with ThreadPoolExecutor(6) as pool:
-        machine = pool.submit(rows_of, "Machine", check_machine, env)
+        machine = pool.submit(rows_of, "Machine", check_machine, env) if not ACCOUNT else None  # one row for all accounts
         services = pool.submit(rows_of, "Services", check_services, env, restored)
-        show(machine.result())
+        if machine:
+            show(machine.result())
         show(services.result())
         if "gateway" not in running_services():
-            show([("fail", "The rest can't be checked while the gateway is off", "See why: docker compose logs --tail 30 gateway")])
+            show([("fail", "The rest can't be checked while the gateway is off", f"See why: {by_hand('logs --tail 30 gateway')}")])
             return False
         try:
             bots = sorted(list_profiles(), key=lambda b: (b != "default", b))
         except (Exception, SystemExit) as e:
             show([("fail", "Hermes doesn't say which bots there are", without_secrets(f"{type(e).__name__}: {e}")[:400])])
             return False
-        try:
-            members = [m["name"] for m in load_family(require_members=False)["member"]]
-        except (Exception, SystemExit) as e:
-            show([("fail", "family.toml can't be read, so no member's sign-in is checked", str(e)[:400])])
-            members = []
         live = check_script("live.py")
         # On hold the web sign-ins are set aside, so a bot whose model needs one can't reply yet.
         signed_in = {b for b, i in (live.get("bots") or {}).items() if i.get("model_set_aside")}
-        waiting = [pool.submit(rows_of, "Data", check_data, restored),
-                   pool.submit(rows_of, "Sign-in", check_doors, env, members, bots),
-                   pool.submit(rows_of, "Signal and Routines", check_autonomy, env, live),
-                   pool.submit(rows_of, "Address", check_address, env, restored),
-                   pool.submit(rows_of, "Private files", check_private)]
+        data = pool.submit(rows_of, "Data", check_data, restored)
+        waiting = [pool.submit(rows_of, *check) for check in others(env, restored, bots, live)]
         try:
             model_rows, dead = check_models([b for b in bots if b not in signed_in])
         except Exception as e:
             model_rows, dead = [("fail", f"Model server: this check broke off ({type(e).__name__})")], set()
-        trying = pool.submit(rows_of, "Bots", check_bots, bots, dead, signed_in, restored)
-        show(waiting[0].result())
+        trying = pool.submit(rows_of, "Bots", check_bots, bots, dead, signed_in, restored, script, told)
+        show(data.result())
         show(model_rows)
         show(trying.result())
-        for rows in waiting[1:]:
+        for rows in waiting:
             show(rows.result())
-    return "fail" not in seen
+    return all(fine)
 
 
 def cmd_check(_: argparse.Namespace) -> None:
@@ -3247,6 +3564,8 @@ def main() -> None:
     live.add_argument("--force", action="store_true", help="also when the other machine seems to be on")
     live.set_defaults(fn=cmd_go_live)
     args = parser.parse_args()
+    if args.command not in ("init", "restore"):
+        refuse_without_stack()
     try:
         args.fn(args)
     except EOFError:

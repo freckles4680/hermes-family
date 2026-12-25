@@ -5,6 +5,7 @@
 # using one in two places can end it for both. Chatting in the Webapp works.
 #
 # `./family restore` and `backup --final` add this file to COMPOSE_FILE in .env, `./family go-live` takes it out.
+# `./accounts` does the same for each account that has a HOLD_ line in .env.
 
 services:
   signal:
@@ -31,11 +32,12 @@ configs:
   hermes-managed:
     content: |
       # The locks from compose.yaml, and every messaging app off, under each name a profile's settings can use.
+      ${ACCOUNT_LOCKS:-}
       terminal:
-        backend: docker
+        ${ACCOUNT_TERMINAL:-backend: docker}
         docker_orphan_reaper: false
       bot_desktop:
-        placement: terminal
+        ${ACCOUNT_SCREEN:-placement: terminal}
       kanban:
         dispatch_in_gateway: false
         notify_in_gateway: false
@@ -63,6 +65,7 @@ configs:
   # profile's .env, and without its credentials no messaging app starts.
   no-messaging-keys:
     content: |
+      ${ACCOUNT_ENV:-}
       BLUEBUBBLES_PASSWORD=
       BLUEBUBBLES_SERVER_URL=
       BUZZ_PRIVATE_KEY=
@@ -130,7 +133,8 @@ configs:
       import contextlib, glob, json, os, re, shutil, sqlite3, subprocess, sys, time
       from datetime import datetime
 
-      WHY = "this copy is not live yet; ./family go-live resumes it"
+      HELD = "this copy is not live yet"
+      WHY = HELD + "; ${HOLD_COMMAND:-./family} go-live resumes it"
       RESUME, SKIP_MISSED = "resume" in sys.argv, "--skip-missed" in sys.argv
       # What Hermes takes up again when it starts: messages that wait in a chat for the bot to finish something else,
       # and jobs in the background that did not finish or were not reported yet.
@@ -317,7 +321,7 @@ configs:
           from cron.jobs import load_jobs, pause_job, resume_job, update_job
           from hermes_cli import heartbeat, loops
           out = {"resumed": 0, "late": [], "skipped": [], "over": [], "messages": waiting_back(home)}
-          for job in [j for j in load_jobs() if j.get("paused_reason") == WHY]:
+          for job in [j for j in load_jobs() if str(j.get("paused_reason")).startswith(HELD)]:
               due = job.get("next_run_at")
               passed = bool(due) and datetime.fromisoformat(due).astimezone() <= datetime.now().astimezone()
               if passed and SKIP_MISSED:
