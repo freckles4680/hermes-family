@@ -229,12 +229,14 @@ For the hub (Hermes's default profile) and for every member:
     with `approvals_unattended = "approve"`.
   - The bot picks the spot from a screenshot, so its model has to read pictures. About a model on your own server Hermes
     can't know that, and then it only describes the Screen to it in words. So `apply` asks the model to read two numbers in
-    pictures, and tries as many pictures as a long chat can hold (100). If that works, it tells Hermes so, and the bot also
-    sees the pictures you send it. If not, it says why. `./family check` shows which bots only get a description.
+    pictures, and then sends the most that a long chat can hold (100 pictures, 24 MB). If that works, it tells Hermes so, and
+    the bot also sees the pictures you send it. If not, it says why: some servers, and proxies in front of them, take fewer
+    pictures or smaller requests, and a chat would stop there. `./family check` shows which bots only get a description.
   - `apply` doesn't ask again once that is set. If the model's server no longer takes pictures, go back to descriptions
     (a dot in the model's name needs a `\` before it):
     `docker compose exec gateway hermes -p wife config set 'model_overrides.custom.my-model.supports_vision' false`
-    That is for one bot. Do it for every bot with this model; for the hub, leave out `-p wife`.
+    That is for one bot. Do it for every bot with this model; for the hub, leave out `-p wife`. With `true` instead, a bot
+    gets its pictures even though `apply` found a limit.
   - Hermes needs two small things for this here, both in `compose.yaml`: a link that leads it from Docker's usual address to
     `sandbox-guard`, and the plugin `click-tool`, which keeps the tool in the bot's sandbox when approvals are off.
 - <a id="risky-commands"></a>**Risky commands: first the model decides, then you.** Every bot gets Hermes's "smart" approvals.
@@ -924,8 +926,8 @@ scripted tool calls:
   in the Webapp, also as a phone; `/approve` over Signal; Routines: refused, allowed by an "Always", and with
   `approvals_unattended` on "approve"; approvals off; a restart of the gateway or the guard; and `check` with the link gone.
   What `apply` asks the model: one that reads the two numbers (the stand-in did, with text recognition), one that can't, a
-  server that refuses pictures or takes too few, a server that was saved in Hermes under a name, and a bot made in the
-  Webapp. How well a real model finds the right spot was not tested.
+  server that refuses pictures, takes too few of them or limits the size of a request, a server that was saved in Hermes
+  under a name, and a bot made in the Webapp. How well a real model finds the right spot was not tested.
 - One more bot: a new name in `./family init`, and the name of a bot that was made in the Webapp and had chats already. After
   `./family apply` both had the settings, the "Your setup" section, a sign-in and a place in the other bots' lists, and the
   second one still had its chats.

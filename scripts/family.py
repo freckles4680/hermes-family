@@ -611,8 +611,8 @@ print(json.dumps(out))
 # Runs like PROFILE_MODEL. Hermes hands a model its screenshots only if it knows that the model reads pictures, and it can't
 # know that about a model on your own server. Then it has them described in words, which don't say where to click.
 # argv: "known" -> whether the model is shown its screenshots, and if not, whether that is still open or somebody's choice;
-# "ask" -> shows the model two numbers, in the way Hermes hands over a screenshot, and then as many pictures as Hermes ever
-# sends at once: if the server refuses those, a long chat would break for good.
+# "ask" -> shows the model two numbers, in the way Hermes hands over a screenshot, and then the most that Hermes ever sends
+# at once: if the server refuses that many pictures, a long chat breaks for good, and if so many bytes, it stops in the middle.
 MODEL_EYES = r"""
 import base64, io, json, os, random, re, sys, urllib.error, urllib.request
 from hermes_cli.env_loader import load_hermes_dotenv
@@ -628,11 +628,13 @@ out = {"model": model, "provider": provider}
 if rt.get("api_mode") == "chat_completions":
     out["url"] = str(rt.get("base_url") or "").rstrip("/") + "/chat/completions"
 
-def picture(number):
-    from PIL import Image, ImageDraw, ImageFont
-    image, png = Image.new("RGB", (320, 160), "white"), io.BytesIO()
+def picture(number, padding=0):
+    from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
+    image, png, info = Image.new("RGB", (320, 160), "white"), io.BytesIO(), PngImagePlugin.PngInfo()
     ImageDraw.Draw(image).text((40, 30), number, fill="black", font=ImageFont.load_default(96))
-    image.save(png, "PNG")
+    if padding:
+        info.add(b"paDd", bytes(padding))  # as many bytes as a real screenshot, but no more to look at
+    image.save(png, "PNG", pnginfo=info)
     return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()}}
 
 def ask(chat, **more):
@@ -644,25 +646,33 @@ def ask(chat, **more):
         return " ".join(str(reply.get(k) or "") for k in ("content", "reasoning_content", "reasoning"))
     except urllib.error.HTTPError as e:
         said = " ".join(e.read().decode("utf-8", "replace").split())
-        said = re.search(r'"message": ?"(.+?)(?<!\\)"', said) or ["", said]
-        raise ValueError('its server said "' + said[1][:200] + '"')
+        if message := re.search(r'"message": ?"(.+?)(?<!\\)"', said):
+            said = message[1]
+        elif not said or "<" in said:
+            said = f"{e.code} {e.reason}"
+        raise ValueError(f'its server said "{said[:200]}"')
 
 def look():
-    numbers = [str(n) for n in random.sample(range(1000, 10000), 2)]
-    chat = [{"role": "user", "content": "Take two screenshots. Then answer with the number in each of them, nothing else."}]
-    for i, number in enumerate(numbers):
-        call = {"id": f"call_{i}", "type": "function", "function": {"name": "screenshot", "arguments": "{}"}}
-        chat += [{"role": "assistant", "content": "", "tool_calls": [call]},
-                 {"role": "tool", "tool_call_id": call["id"], "content": [{"type": "text", "text": "Screenshot:"}, picture(number)]}]
     tool = {"name": "screenshot", "description": "Take a screenshot", "parameters": {"type": "object", "properties": {}}}
-    said = ask(chat, tools=[{"type": "function", "function": tool}])
-    if not all(n in said.replace(",", "") for n in numbers):
+    for chance in range(2):  # a digit can be misread
+        numbers = [str(n) for n in random.sample(range(1000, 10000), 2)]
+        chat = [{"role": "user", "content": "Take two screenshots. Then answer with the number in each of them, nothing else."}]
+        for i, number in enumerate(numbers):
+            call = {"id": f"call_{i}", "type": "function", "function": {"name": "screenshot", "arguments": "{}"}}
+            chat += [{"role": "assistant", "content": "", "tool_calls": [call]},
+                     {"role": "tool", "tool_call_id": call["id"], "content": [{"type": "text", "text": "Screenshot:"}, picture(number)]}]
+        said = ask(chat, tools=[{"type": "function", "function": tool}])
+        if all(n in said.replace(",", "") for n in numbers):
+            break
+    else:
         raise ValueError(f'it was shown {" and ".join(numbers)} and said "{" ".join(said.split())[:80]}"')
-    from agent.image_eviction_policy import OUTBOUND_IMAGE_HARD_LIMIT as most
+    from agent.image_eviction_policy import OUTBOUND_IMAGE_BUDGET_BYTES as size, OUTBOUND_IMAGE_HARD_LIMIT as most
+    many = [picture("0", size * 3 // 4 // most)] * most  # base64 makes 4 bytes of 3
     try:
-        ask([{"role": "user", "content": [{"type": "text", "text": "Say OK."}] + [picture("0")] * most}], max_tokens=1)
-    except ValueError as e:
-        raise ValueError(f"it reads them, but a long chat can hold {most}, and {e}. With vLLM, --limit-mm-per-prompt sets that")
+        ask([{"role": "user", "content": [{"type": "text", "text": "Say OK."}, *many]}], max_tokens=1)
+    except Exception as e:
+        hint = ". With vLLM, --limit-mm-per-prompt sets that" if "image(s)" in str(e) else ""
+        raise ValueError(f"it reads them, but not all that a long chat can hold ({most} pictures, {size // 10**6} MB): {e}{hint}")
 
 if sys.argv[1] == "known":
     from agent.image_routing import _lookup_supports_vision, decide_image_input_mode
