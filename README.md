@@ -218,6 +218,28 @@ For the hub (Hermes's default profile) and for every member:
   - Once you hand back, what you pasted is gone from the Screen's clipboard, so the bot can't read a password there.
   - To do without it in a browser, switch it off there: Ctrl+K in the Webapp, then type its name, `Paste into the Screen`.
     (Uninstall doesn't last: the next `apply` brings it back.)
+- <a id="risky-commands"></a>**Risky commands: first the model decides, then you.** Every bot gets Hermes's "smart" approvals.
+  Before something risky runs, the bot's model judges it. What is harmless just runs. If it is dangerous, or the model isn't
+  sure, Hermes asks the person in the chat: Run or Reject in the Webapp, `/approve` or `/deny` over Signal. Without an answer
+  within five minutes it doesn't run.
+  - This is about the browser tool, which [works outside the bot's sandbox](#the-browser-tool-is-not-confined). Commands
+    and code stay inside the sandbox, so Hermes doesn't check them.
+  - Over Signal, every step in the browser is judged. In a Webapp chat that you have open, it runs without a question.
+  - In a Routine there is nobody to ask, so Hermes refuses the browser tool. To allow it, put
+    `approvals_unattended = "approve"` under `[defaults]` in `family.toml`, and `apply`. Then nothing is judged in Routines
+    any more. `"deny"` takes that back.
+  - If you allow something for the whole chat, or for good with "Always allow", Hermes no longer judges that kind of step
+    there. To take back an "Always", open the bot under Agents in the Webapp, then "Ask before acting" and "More settings",
+    and empty the Command Allowlist.
+  - `AGENTS.md`, `CLAUDE.md`, `SOUL.md` and `.cursorrules` tell a bot how to behave. When a bot wants to write one with its
+    file tool, Hermes asks you every time, whatever is set here. In a Routine it refuses.
+  - Not every model gives a verdict. Hermes wants one word without thinking, and vLLM can switch thinking off for that only
+    since version 0.22. A model that thinks anyway has no room left for the answer, and then Hermes asks you every time.
+    `./family check` tries it with each bot and says what helps: a newer model server, or another model of the same server,
+    one that doesn't think: `approvals_model = "my-model-nothink"`, also under `[defaults]`. (`""` goes back to the bot's
+    own model. Hermes ignores a name with a `/` if your main model's name has none.)
+  - Other ways, under `[defaults]`: `approvals = "manual"` skips the model and asks you at once, `"off"` doesn't ask, and
+    with `""` what somebody chose in the Webapp stays. Otherwise that lasts until the next `apply`.
 - **Messaging between bots**, two ways:
   - *Bot Mode* (`message_agent`): Hermes's native bot-to-bot messaging with a roster of who does what.
     Available in each bot's permanent "Bot Chat".
@@ -229,7 +251,7 @@ For the hub (Hermes's default profile) and for every member:
   bots and how to reach them, that its tools run in its own sandbox (files in `/workspace` and `/root`,
   no home network, no way to host something Hermes can reach), how to hand over a file
   (`MEDIA:/workspace/<file>`), its Screen, Routines and the Library, that some tools are found with
-  `tool_search`, to load the `hermes-agent` skill for questions about Hermes, to use only the real
+  `tool_search`, what Hermes refuses in Routines, to load the `hermes-agent` skill for questions about Hermes, to use only the real
   [Google Chrome](#google-chrome) on its Screen, never Chrome for Testing, and to keep the family's
   data away from third parties unless it is absolutely necessary (no Gmail through an outside MCP
   service such as Composio; ask first if a third party is the only way). Hermes's own prompt
@@ -350,11 +372,18 @@ Good to know:
   (Python packages in a venv, `npm install -g --prefix /opt/data/.local`), where it stays through updates. Its browser is
   the real [Google Chrome](#google-chrome), one for all bots of the account. The first bot to use it downloads it, or your
   first click on the Browser icon of its Screen, which then takes a while to open. So does the first use after each update.
-- **Bots don't ask before they run a command**, because they only reach their own account, and because a Routine has
-  nobody to ask. They could still damage their own account's data, so make backups. To be asked, set
-  `approvals = "smart"` under `[defaults]` in `family.toml` and run `apply`; Routines then refuse risky commands. If
-  somebody else asked for it over Signal, it waits five minutes for the bot's owner: their Webapp marks the chat with an
-  orange dot.
+- <a id="risky-commands-in-an-account"></a>**Risky commands** are judged by the bot's model first, and then by its owner,
+  [as in the shared family](#risky-commands). Here that is about commands and code too, because a bot works right next to
+  Hermes. Risky means, for example, deleting a folder, `curl ... | bash` or `python3 -c`. Everyday commands just run.
+  - In a Webapp chat that you have open, `execute_code` and the browser tool run without being judged. Risky commands are
+    judged there, too.
+  - Routines can't use risky commands, `execute_code` or the browser tool. They also can't push to `main` or `master`, merge
+    a pull request or publish a release on GitHub. `approvals_unattended = "approve"` allows all of that. Accounts used to
+    allow it. So after this update, look whether one of your Routines needs it.
+  - If somebody else asked for it over Signal, it waits five minutes for the bot's owner: their Webapp marks the chat with an
+    orange dot.
+  - The setting is locked: a bot can't change it, and in the Webapp it just stays as it is. Only `family.toml` counts. (With
+    `approvals = ""` it isn't locked.) For one chat, the owner can switch it off with `/yolo`.
 - **The firewall.** An account reaches the internet, the model server and what you `allow`. It doesn't reach your home
   network, your Tailscale machines, this machine or the other accounts.
 - **Passwords** are changed in `.env` (`LOGIN_PASSWORD_NAME`), then `apply`. They can't be changed in the Webapp, so
@@ -462,6 +491,8 @@ folder already. It is switched off when the accounts come in.)
   renewal can end it for the others. `go-live` says who has to sign in again.
 - The files of a bot's sandbox are in its folder now, `/workspace` in `workspace` and `/root` in `home`. Its notes,
   scripts, Routines and projects are changed to the new places, and it is told about the move.
+- Routines [can't do everything](#risky-commands-in-an-account) that they could in the shared family, unless you allow it:
+  risky commands and `execute_code` are refused there now, and so are pushes to `main`.
 - Not taken along: group chats between bots, and software that a bot installed outside `/root` and `/workspace`. Python
   environments (venvs) come along but don't work in a new place, so the bot has to make them again. Tasks on the shared
   task board go to the hub's account.
@@ -693,6 +724,7 @@ from a backup it is all in the `data/` folder, so delete what is in there too, e
 [ok]    Bots, chats and Routines matched the backup of 22 Dec 17:13; now 3 bots, 148 chats, ...
 [ok]    Model server answers from this machine (100.64.0.9:8080)
 [ok]    Each bot replies, opens its files, starts its Screen and has its browser logins (hub, husband and wife)
+[ok]    Risky commands are judged by the bot's model first, and it gives a verdict (hub, husband and wife)
 [ok]    Each member can sign in and lands on their own bot (husband and wife)
 [ok]    Bots can message each other
 [held]  Signal and Routines: off until `./family go-live` (4 Routines paused)
@@ -753,7 +785,8 @@ This is about the shared Hermes. [Separate accounts](#with-separate-accounts) ha
   the bot's sandbox, but Hermes drives it with Python code that the bot writes and that runs in the *gateway*
   (`browser_exec`). There it can read every profile's keys and chats, use the Signal service and reach your home
   network, so a bot that a web page tricks can get out of its sandbox this way. Updating Hermes doesn't close this:
-  1.0.8 runs such code from a Webapp chat without asking, too. MCP servers and plugins run in the gateway as well.
+  1.1.1 runs such code from an open Webapp chat without asking, too. ([By default](#risky-commands) the bot's model
+  judges it over Signal, and Hermes refuses it in Routines.) MCP servers and plugins run in the gateway as well.
 - **`sandbox-host` runs with `privileged: true`**, which Docker-in-Docker requires. A privileged container
   is not a security boundary: code running *as root inside `sandbox-host` itself* can take over the
   machine. Nothing in this design runs there except the Docker daemon, and reaching it takes a container
@@ -807,8 +840,10 @@ This is about the shared Hermes. [Separate accounts](#with-separate-accounts) ha
   can't; only the browser tool, MCP servers and plugins can.) So better give a bot a number of its own than a person's.
   Hostile code could even copy the number's keys and use them elsewhere. So after a break-in, remove "Hermes" on the phone
   under Linked devices, or register the bot's own number again (`./accounts signal register`).
-- What a bot can do, it does without asking (`approvals`), as its owner. If a web page or a message tricks it, that
-  reaches everything in this one account: chats, files, keys, and the sites its browser is signed in to.
+- **Approvals are a safety net, not a wall.** They catch mistakes and simple tricks. But the model that judges can be wrong,
+  a bot can choose another model for that, and what is in a script file that a bot writes and then runs, nobody judges. So if
+  a web page or a message tricks a bot, that can reach everything in this one account: chats, files, keys, and the sites its
+  browser is signed in to. Make backups.
 - All accounts share this machine's kernel. A second wall is [a virtual machine](#in-a-virtual-machine-of-its-own)
   around all of them.
 - `.env` holds every account's password, so whoever runs this machine can get into all of them.
@@ -856,6 +891,13 @@ scripted tool calls:
   with real key presses in Firefox 162 and in WebKitGTK 2.52, which has Safari's engine. Into a web page, the address bar and
   a terminal; umlauts, emoji and line breaks; with something copied on the Screen in between; more than 256 KB; a browser
   that doesn't hand over the clipboard; while only watching; after Reconnect; and an empty clipboard after handing back.
+- Risky commands, with Hermes 1.1.1 in the shared family and in a separate account, a stand-in for the model and one for
+  Signal's servers: each kind of verdict; Run, Reject and "Always allow" in the Webapp; `/approve`, `/deny`, `/yolo` and no
+  answer over Signal; an `/approve` from somebody else (refused); Routines with `approvals_unattended` on "deny" and on
+  "approve"; the modes "manual" and "off"; a bot that wants to write `AGENTS.md`; and models without a verdict: one that still
+  thinks, one that is too slow, and a server that refuses to switch thinking off (with the error text of vLLM up to 0.17). In the
+  account also a bot that tries to change the setting, with `hermes config set` (refused) or with `HERMES_YOLO_MODE` in its
+  own `.env` (no effect). How well a real model judges was not tested.
 - `signal groups` against a stand-in for signal-cli's JSON-RPC (its field names checked in signal-cli
   0.14.11's code): an allowed group, the home channel, a group the account left, `*`, an allowed ID that
   is no longer one of the account's groups, and a bot whose number the service does not hold.

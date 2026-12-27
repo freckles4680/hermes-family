@@ -489,6 +489,36 @@ def ensure_member_secrets(family: dict) -> dict[str, str]:
     return read_env()
 
 
+def approvals(defaults: dict) -> dict[str, str]:
+    """Hermes's settings for a risky command: who approves it, and what happens when nobody is there to ask."""
+    mode, alone = defaults.get("approvals", "smart"), defaults.get("approvals_unattended", "deny")
+    if mode not in ("smart", "manual", "off", ""):
+        die('approvals in family.toml must be "smart", "manual", "off" or ""')
+    if alone not in ("deny", "approve"):
+        die('approvals_unattended in family.toml must be "deny" or "approve"')
+    wanted = {"mode": mode} if mode else {}
+    if mode or "approvals_unattended" in defaults:
+        wanted |= {"cron_mode": alone, "unattended_mode": alone}
+    return wanted
+
+
+def approval_settings(defaults: dict) -> list[tuple[str, str]]:
+    """The same as config keys. What family.toml has no line about stays as somebody set it in Hermes, except the mode."""
+    keep = () if "approvals_unattended" in defaults else ("cron_mode", "unattended_mode")
+    judge = [("auxiliary.approval.model", str(defaults["approvals_model"]))] if "approvals_model" in defaults else []
+    return [(f"approvals.{key}", value) for key, value in approvals(defaults).items() if key not in keep] + judge
+
+
+def unattended_setup(defaults: dict, refused: str) -> str:
+    """For a bot's setup text: what Hermes refuses when nobody is there to ask."""
+    if defaults.get("approvals") == "off" or defaults.get("approvals_unattended") == "approve":
+        return ""
+    return f"""
+- In a Routine, and in a turn that Hermes starts by itself (when a background job is done, say), nobody can approve anything.
+  So unless the settings allow it, Hermes refuses {refused}.
+  Plan Routines without that. If something was refused, say so in your report: nobody notices otherwise."""
+
+
 def profile_settings(defaults: dict) -> list[tuple[str, str]]:
     # terminal.backend (docker) and bot_desktop.placement (terminal) are not
     # set here: compose.yaml locks them for every profile through Hermes's
@@ -504,6 +534,7 @@ def profile_settings(defaults: dict) -> list[tuple[str, str]]:
         ("agent.clarify_timeout", str(defaults.get("clarify_timeout_seconds", 0))),
         # Whether chats show the model's reasoning ("thinking") at all.
         ("display.show_reasoning", "true" if defaults.get("show_reasoning", False) else "false"),
+        *approval_settings(defaults),
     ]
 
 
@@ -804,7 +835,7 @@ there too (Ctrl+V, on a Mac ⌘V, or the Paste button), so nobody has to send yo
 - They talk to you in the Hermes Webapp (also on their phones). Each member signs in and lands on
   their own bot, and everyone can see every bot.
 - Routines (called Scheduled jobs in the classic look) run on their own and report back; you can create
-  them with the cronjob tool. Files and pages you make show up in the Library (Artifacts).
+  them with the cronjob tool. Files and pages you make show up in the Library (Artifacts).{unattended_setup(family["defaults"], "your browser tool and computer_use")}
 - Not every tool is listed up front. Before saying you can't do something, look for a tool with
   tool_search (for example "a2a_call", "cronjob").
 - Your memory and skills are your own; the other bots don't see them.
@@ -1105,6 +1136,7 @@ def apply_family(args: argparse.Namespace) -> None:
     ensure_bind_line()
     env = ensure_member_secrets(family)
     context_length_wanted(env)  # a malformed value stops apply before it changes anything
+    approvals(family["defaults"])
 
     if "sandbox-host" in running_services():
         unpause_sandboxes()  # left by a backup that was cut off; Hermes would build a second one beside it
@@ -1124,9 +1156,11 @@ def apply_family(args: argparse.Namespace) -> None:
     configure_profile("default", family["hub"], family, env, existing)
     for member in family["member"]:
         configure_profile(member["name"], member, family, env, existing)
-    # Profiles made in the Webapp (not in family.toml) get the family
+    # Profiles made in the Webapp (not in family.toml) get the approvals, the family
     # instructions and the context window too; nothing else about them changes.
     for other in sorted(existing - {"default", *(m["name"] for m in family["member"])}):
+        for key, value in approval_settings(family["defaults"]):
+            hermes(other, "config", "set", key, value)
         set_family_setup(other, family)
         configure_context_length(other, env)
     configure_hub_services(family, env)
@@ -3333,12 +3367,14 @@ def ask_bot(bot: str) -> str:
     return f"no proper reply ({without_secrets(said)[-160:] or f'exit code {done.returncode}'})"
 
 
-def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: dict, script: str, told: dict | None):
+def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: dict, script: str, told: dict | None,
+               silent: set[str]):
+    """`silent` gets the bots that should reply and don't."""
     had_logins, since = set((restored.get("manifest") or {}).get("browsers") or []), time.time() - 60
-    waiting = set() if ACCOUNT else set(saved_browser_profiles())
+    waiting, replies = set() if ACCOUNT else set(saved_browser_profiles()), {}
 
     def one(bot: str) -> list[str]:
-        reply = ask_bot(bot) if bot not in dead | signed_in else ""
+        reply = replies[bot] = ask_bot(bot) if bot not in dead | signed_in else ""
         problems, r = [reply] if reply else [], check_script(script, bot, told, timeout=300)
         if "error" in r:
             return [*problems, f"its {'terminal' if ACCOUNT else 'sandbox'} could not be checked ({r['error']})"]
@@ -3357,6 +3393,7 @@ def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: d
         list(pool.map(lambda chat: hermes(chat[0], "sessions", "delete", chat[1], "--yes", check=False), chats))
     answered = {bot for bot, _, state in chats if state == "answered"}
     found = {bot: [p for p in problems if p != LOST or bot not in answered] for bot, problems in found.items()}
+    silent.update(bot for bot in bots if replies.get(bot) in found[bot])
     for bot, problems in found.items():
         if problems == [SLOW]:
             yield ("you", f"{bot_label(bot)}: {SLOW}, though its model server answers. The model can be busy or loading",
@@ -3372,6 +3409,38 @@ def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: d
         yield ("skip", f"Files and Screens work ({names(quiet)}); replies need the model server first")
     if waiting := [b for b in good if b in signed_in]:
         yield ("held", f"Files and Screens work ({names(waiting)}); replies wait for go-live, with the web sign-in of their model")
+
+
+def check_approvals(bots: list[str]):
+    """With "smart", a bot's own model judges risky commands. When it gives no verdict, Hermes asks a person every time."""
+    wanted = approvals(load_family(require_members=False)["defaults"]).get("mode")
+    with ThreadPoolExecutor(3) as pool:
+        found = dict(zip(bots, pool.map(lambda bot: check_script("approvals.py", bot), bots)))
+    rows = {}
+    for bot, r in found.items():
+        mode, said, why = r.get("mode"), r.get("answer"), r.get("why", "")
+        if not mode or "error" in r:
+            row = ("skip", "Risky commands: this check could not see who approves them", without_secrets(r.get("error", "no answer")))
+        elif wanted and mode != wanted:
+            row = ("you", f'Risky commands: approvals are "{mode}" instead of "{wanted}"', f"This sets it back: {CMD} apply")
+        elif mode == "off":
+            row = ("ok", "Risky commands run without asking anybody, as set")
+        elif mode == "manual":
+            row = ("ok", "Risky commands wait until a person approves them, as set")
+        elif (said or "").upper() in ("APPROVE", "DENY", "ESCALATE"):
+            row = ("ok", "Risky commands are judged by the bot's model first, and it gives a verdict")
+        else:
+            advice = ["Its answer is empty: it was still thinking when the answer had to be there." if said == "" else
+                      f'It should answer with one word and said "{said}".' if said else without_secrets(why) or "No answer came.",
+                      "Another model of the same server can judge them, one that answers without thinking. To name it, put",
+                      f'approvals_model = "..." under [defaults] in family.toml, then {CMD} apply']
+            if said is None and "reasoning_effort" in why:  # vLLM up to 0.17 says so, whatever the model
+                advice = ["Hermes wants an answer without thinking, and the model server refuses to switch thinking off.",
+                          "Update the model server. vLLM can do that since version 0.22."]
+            row = ("you", "Risky commands: the bot's model gives no verdict, so Hermes asks a person about each one", *advice)
+        rows.setdefault(row, []).append(bot)
+    for (state, what, *advice), users in rows.items():
+        yield (state, f"{what} ({names(users)})", *advice)
 
 
 def check_doors(env: dict[str, str], bots: list[str]):
@@ -3594,10 +3663,13 @@ def check_everything(others=stack_checks, script: str = "bot.py", told: dict | N
             model_rows, dead = check_models([b for b in bots if b not in signed_in])
         except Exception as e:
             model_rows, dead = [("fail", f"Model server: this check broke off ({type(e).__name__})")], set()
-        trying = pool.submit(rows_of, "Bots", check_bots, bots, dead, signed_in, restored, script, told)
+        silent: set[str] = set()
+        trying = pool.submit(rows_of, "Bots", check_bots, bots, dead, signed_in, restored, script, told, silent)
         show(data.result())
         show(model_rows)
         show(trying.result())
+        if able := [b for b in bots if b not in dead | signed_in | silent]:  # after the replies: they load the model
+            show(rows_of("Risky commands", check_approvals, able))
         for rows in waiting:
             show(rows.result())
     return all(fine)
