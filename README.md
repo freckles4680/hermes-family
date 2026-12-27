@@ -159,7 +159,8 @@ home-network or VPN address, never a public one.
 
 | Task | Command |
 |---|---|
-| Add a member | `./family init`, then `./family apply` |
+| Add a member, or one more bot | `./family init` (keep the members it lists, then type the new name), then `./family apply` |
+| Give a bot made in the Webapp the full setup | the same, with the name you gave it there (`./family status` lists them). Its chats stay |
 | Change a member or the sandbox limits | edit `family.toml`, then `./family apply` |
 | See what is running | `./family status` |
 | Check every moving part | `./family check` (see [The checklist](#the-checklist)) |
@@ -218,14 +219,33 @@ For the hub (Hermes's default profile) and for every member:
   - Once you hand back, what you pasted is gone from the Screen's clipboard, so the bot can't read a password there.
   - To do without it in a browser, switch it off there: Ctrl+K in the Webapp, then type its name, `Paste into the Screen`.
     (Uninstall doesn't last: the next `apply` brings it back.)
+- <a id="clicking"></a>**Clicking on the Screen outside the browser.** With Hermes's tool `computer_use` a bot can click and
+  type in every program on its Screen.
+  - Hermes asks the person before each click, text and key. The model doesn't decide this in place of you, as it does with
+    [risky commands](#risky-commands). To be asked less, open the menu on the card: "Allow this session", or "Always
+    allow". Over Signal that is `/approve session` or `/approve always`. Both count for one kind of input only: allowing
+    clicks doesn't allow double clicks or typing. You take back an "Always" in the same place as for risky commands.
+  - In a Routine there is nobody to ask, so Hermes refuses it there, except for what somebody chose "Always allow" for, and
+    with `approvals_unattended = "approve"`.
+  - The bot picks the spot from a screenshot, so its model has to read pictures. About a model on your own server Hermes
+    can't know that, and then it only describes the Screen to it in words. So `apply` asks the model to read two numbers in
+    pictures, and tries as many pictures as a long chat can hold (100). If that works, it tells Hermes so, and the bot also
+    sees the pictures you send it. If not, it says why. `./family check` shows which bots only get a description.
+  - `apply` doesn't ask again once that is set. If the model's server no longer takes pictures, go back to descriptions
+    (a dot in the model's name needs a `\` before it):
+    `docker compose exec gateway hermes -p wife config set 'model_overrides.custom.my-model.supports_vision' false`
+    That is for one bot. Do it for every bot with this model; for the hub, leave out `-p wife`.
+  - Hermes needs two small things for this here, both in `compose.yaml`: a link that leads it from Docker's usual address to
+    `sandbox-guard`, and the plugin `click-tool`, which keeps the tool in the bot's sandbox when approvals are off.
 - <a id="risky-commands"></a>**Risky commands: first the model decides, then you.** Every bot gets Hermes's "smart" approvals.
   Before something risky runs, the bot's model judges it. What is harmless just runs. If it is dangerous, or the model isn't
   sure, Hermes asks the person in the chat: Run or Reject in the Webapp, `/approve` or `/deny` over Signal. Without an answer
   within five minutes it doesn't run.
   - This is about the browser tool, which [works outside the bot's sandbox](#the-browser-tool-is-not-confined). Commands
-    and code stay inside the sandbox, so Hermes doesn't check them.
+    and code stay inside the sandbox, so Hermes doesn't check them. About [clicking outside the browser](#clicking) it
+    asks you directly.
   - Over Signal, every step in the browser is judged. In a Webapp chat that you have open, it runs without a question.
-  - In a Routine there is nobody to ask, so Hermes refuses the browser tool. To allow it, put
+  - In a Routine there is nobody to ask, so Hermes refuses the browser tool, also after an "Always allow". To allow it, put
     `approvals_unattended = "approve"` under `[defaults]` in `family.toml`, and `apply`. Then nothing is judged in Routines
     any more. `"deny"` takes that back.
   - If you allow something for the whole chat, or for good with "Always allow", Hermes no longer judges that kind of step
@@ -252,10 +272,11 @@ For the hub (Hermes's default profile) and for every member:
   no home network, no way to host something Hermes can reach), how to hand over a file
   (`MEDIA:/workspace/<file>`), its Screen, Routines and the Library, that some tools are found with
   `tool_search`, what Hermes refuses in Routines, to load the `hermes-agent` skill for questions about Hermes, to use only the real
-  [Google Chrome](#google-chrome) on its Screen, never Chrome for Testing, and to keep the family's
-  data away from third parties unless it is absolutely necessary (no Gmail through an outside MCP
-  service such as Composio; ask first if a third party is the only way). Hermes's own prompt
-  only says "terminal backend: docker" and points bots at `/opt/data` paths their tools cannot see.
+  [Google Chrome](#google-chrome) on its Screen, never Chrome for Testing, how to
+  [click in other programs](#clicking) there, and to keep the family's data away from third parties unless it
+  is absolutely necessary (no Gmail through an outside MCP service such as Composio; ask first if a third
+  party is the only way). Hermes's own prompt only says "terminal backend: docker" and points bots at
+  `/opt/data` paths their tools cannot see.
 - **Family instructions.** The `instructions` text in `family.toml` follows in the same block. The block
   sits at the end of the file; the rest of `SOUL.md` is never changed, the block is updated in place, and
   the first change keeps a copy of the original as `SOUL.md.before-family-instructions`. After a
@@ -723,7 +744,7 @@ from a backup it is all in the `data/` folder, so delete what is in there too, e
 [ok]    All 6 services running, Hermes 1.0.0, the same version as the backup
 [ok]    Bots, chats and Routines matched the backup of 22 Dec 17:13; now 3 bots, 148 chats, ...
 [ok]    Model server answers from this machine (100.64.0.9:8080)
-[ok]    Each bot replies, opens its files, starts its Screen and has its browser logins (hub, husband and wife)
+[ok]    Each bot replies, opens its files, starts its Screen and click tool and has its browser logins (hub, husband and wife)
 [ok]    Risky commands are judged by the bot's model first, and it gives a verdict (hub, husband and wife)
 [ok]    Each member can sign in and lands on their own bot (husband and wife)
 [ok]    Bots can message each other
@@ -898,6 +919,16 @@ scripted tool calls:
   thinks, one that is too slow, and a server that refuses to switch thinking off (with the error text of vLLM up to 0.17). In the
   account also a bot that tries to change the setting, with `hermes config set` (refused) or with `HERMES_YOLO_MODE` in its
   own `.env` (no effect). How well a real model judges was not tested.
+- Clicking on the Screen outside the browser, with Hermes 1.1.1 in the shared family and the same two stand-ins: a click that
+  opens the terminal, text and Enter in it, and the file which that made; Run, Reject, "Allow this session" and "Always allow"
+  in the Webapp, also as a phone; `/approve` over Signal; Routines: refused, allowed by an "Always", and with
+  `approvals_unattended` on "approve"; approvals off; a restart of the gateway or the guard; and `check` with the link gone.
+  What `apply` asks the model: one that reads the two numbers (the stand-in did, with text recognition), one that can't, a
+  server that refuses pictures or takes too few, a server that was saved in Hermes under a name, and a bot made in the
+  Webapp. How well a real model finds the right spot was not tested.
+- One more bot: a new name in `./family init`, and the name of a bot that was made in the Webapp and had chats already. After
+  `./family apply` both had the settings, the "Your setup" section, a sign-in and a place in the other bots' lists, and the
+  second one still had its chats.
 - `signal groups` against a stand-in for signal-cli's JSON-RPC (its field names checked in signal-cli
   0.14.11's code): an allowed group, the home channel, a group the account left, `*`, an allowed ID that
   is no longer one of the account's groups, and a bot whose number the service does not hold.

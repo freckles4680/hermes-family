@@ -1,7 +1,7 @@
 # Runs in the gateway as `hermes`, once per bot, HERMES_HOME = that bot's home (scripts/family.py, check_bots).
-# Prints one JSON line: whether its sandbox runs, shows the bot's files and brings up its Screen. A Screen that
-# somebody uses is left alone; one that this started is stopped again.
-import json, os, select, signal, subprocess, time
+# Prints one JSON line: whether its sandbox runs, shows the bot's files, and brings up its Screen and click tool. A
+# Screen that somebody uses is left alone; one that this started is stopped again.
+import contextlib, json, os, select, signal, subprocess, time
 
 real_stdout = os.dup(1)   # only our line goes to stdout, whatever Hermes prints
 os.dup2(2, 1)
@@ -118,10 +118,25 @@ def screen_problem(env, live):
         relay.wait()
 
 
+def click_tool():
+    '''Whether Hermes's click tool (computer_use) starts in the sandbox. This clicks nothing.'''
+    tool = None
+    try:
+        from plugins.computer_use import get_active_provider
+        tool = get_active_provider().create_backend(permission_mode="standard")
+        tool.start()
+        return "ok"
+    except Exception as exc:
+        return short(exc)
+    finally:
+        with contextlib.suppress(Exception):
+            tool.stop()
+
+
 def screen(env, out):
     from bots.desktop import lease, runtime, sandbox_host
     me, state = runtime._profile_name(), runtime.state_dir()
-    ours, launched = {}, False
+    ours, launched, in_use = {}, False, False
 
     def stamp(name):
         try:
@@ -134,16 +149,24 @@ def screen(env, out):
             out["screen_left_on"] = not runtime.stop(still_due=unless_used)
 
     def still_ours():   # someone opening it, watching it, taking over or a bot using it moves one of these
-        return ours == {"started": stamp("sandbox.json"), "used": stamp("activity"), "lease": lease.get().epoch}
+        return not in_use and ours == {"started": stamp("sandbox.json"), "used": stamp("activity"),
+                                       "lease": lease.get().epoch}
+
+    def look(published):
+        problem = screen_problem(env, published)
+        if not problem:
+            out["click"] = click_tool()
+        return problem or "ok"
 
     ours["lease"] = lease.get().epoch
     live = sandbox_host.published_env(env, me)   # asks the sandbox itself, not a note on the data volume
     out["screen_was_running"] = bool(live)
     if live:
-        return screen_problem(env, live) or "ok"
+        return look(live)
 
     # runtime.start() is what the Webapp's Start button calls. Both hooks only write down when we started and
-    # stamped the Screen, so that one opened by somebody else in the same moment is never taken for ours.
+    # stamped the Screen, so that one opened by somebody else in the same moment is never taken for ours. The
+    # click tool stamps it too.
     start, touch = sandbox_host.start, runtime.touch_activity
 
     def noted_start(*args, **kwargs):   # called under the Screen's start lock
@@ -155,28 +178,31 @@ def screen(env, out):
         return published
 
     def noted_touch():
+        nonlocal in_use
+        in_use = in_use or "used" in ours and ours["used"] != stamp("activity")
         touch()
         ours["used"] = stamp("activity")
 
     sandbox_host.start, runtime.touch_activity = noted_start, noted_touch
     try:
-        runtime.start()
-    except BaseException:
-        if launched:   # half started
-            stop()
-            out["screen_left_on"] = False
-        raise
+        try:
+            runtime.start()
+        except BaseException:
+            if launched:   # half started
+                stop()
+                out["screen_left_on"] = False
+            raise
+        try:
+            return look(sandbox_host.published_env(env, me))
+        finally:
+            if launched:
+                stop(still_ours)
     finally:
         sandbox_host.start, runtime.touch_activity = start, touch
-    try:
-        return screen_problem(env, sandbox_host.published_env(env, me)) or "ok"
-    finally:
-        if launched:
-            stop(still_ours)
 
 
 def main():
-    out = {"sandbox": "not checked", "files": "not checked", "screen": "not checked",
+    out = {"sandbox": "not checked", "files": "not checked", "screen": "not checked", "click": "not checked",
            "screen_was_running": None, "screen_left_on": None, "browser_profile": None}
 
     def too_long(*_):

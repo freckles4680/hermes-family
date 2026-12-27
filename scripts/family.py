@@ -608,10 +608,82 @@ print(json.dumps(out))
 """
 
 
-def profile_model(name: str, mode: str) -> dict:
+# Runs like PROFILE_MODEL. Hermes hands a model its screenshots only if it knows that the model reads pictures, and it can't
+# know that about a model on your own server. Then it has them described in words, which don't say where to click.
+# argv: "known" -> whether the model is shown its screenshots, and if not, whether that is still open or somebody's choice;
+# "ask" -> shows the model two numbers, in the way Hermes hands over a screenshot, and then as many pictures as Hermes ever
+# sends at once: if the server refuses those, a long chat would break for good.
+MODEL_EYES = r"""
+import base64, io, json, os, random, re, sys, urllib.error, urllib.request
+from hermes_cli.env_loader import load_hermes_dotenv
+load_hermes_dotenv(hermes_home=os.environ["HERMES_HOME"])
+from hermes_cli.config import load_config
+from hermes_cli.runtime_provider import resolve_runtime_provider
+cfg = load_config() or {}
+m = cfg.get("model") or {}
+model = m.get("default") or m.get("model") or ""
+rt = resolve_runtime_provider(target_model=model) if model else {}
+provider = rt.get("provider") or ""  # a server that was saved under a name is just "custom" in a chat
+out = {"model": model, "provider": provider}
+if rt.get("api_mode") == "chat_completions":
+    out["url"] = str(rt.get("base_url") or "").rstrip("/") + "/chat/completions"
+
+def picture(number):
+    from PIL import Image, ImageDraw, ImageFont
+    image, png = Image.new("RGB", (320, 160), "white"), io.BytesIO()
+    ImageDraw.Draw(image).text((40, 30), number, fill="black", font=ImageFont.load_default(96))
+    image.save(png, "PNG")
+    return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()}}
+
+def ask(chat, **more):
+    headers = {"Content-Type": "application/json", **({"Authorization": "Bearer " + rt["api_key"]} if rt.get("api_key") else {})}
+    body = json.dumps({"model": model, "messages": chat, **more}).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(out["url"], body, headers), timeout=120) as r:
+            reply = json.load(r)["choices"][0]["message"]
+        return " ".join(str(reply.get(k) or "") for k in ("content", "reasoning_content", "reasoning"))
+    except urllib.error.HTTPError as e:
+        said = " ".join(e.read().decode("utf-8", "replace").split())
+        said = re.search(r'"message": ?"(.+?)(?<!\\)"', said) or ["", said]
+        raise ValueError('its server said "' + said[1][:200] + '"')
+
+def look():
+    numbers = [str(n) for n in random.sample(range(1000, 10000), 2)]
+    chat = [{"role": "user", "content": "Take two screenshots. Then answer with the number in each of them, nothing else."}]
+    for i, number in enumerate(numbers):
+        call = {"id": f"call_{i}", "type": "function", "function": {"name": "screenshot", "arguments": "{}"}}
+        chat += [{"role": "assistant", "content": "", "tool_calls": [call]},
+                 {"role": "tool", "tool_call_id": call["id"], "content": [{"type": "text", "text": "Screenshot:"}, picture(number)]}]
+    tool = {"name": "screenshot", "description": "Take a screenshot", "parameters": {"type": "object", "properties": {}}}
+    said = ask(chat, tools=[{"type": "function", "function": tool}])
+    if not all(n in said.replace(",", "") for n in numbers):
+        raise ValueError(f'it was shown {" and ".join(numbers)} and said "{" ".join(said.split())[:80]}"')
+    from agent.image_eviction_policy import OUTBOUND_IMAGE_HARD_LIMIT as most
+    try:
+        ask([{"role": "user", "content": [{"type": "text", "text": "Say OK."}] + [picture("0")] * most}], max_tokens=1)
+    except ValueError as e:
+        raise ValueError(f"it reads them, but a long chat can hold {most}, and {e}. With vLLM, --limit-mm-per-prompt sets that")
+
+if sys.argv[1] == "known":
+    from agent.image_routing import _lookup_supports_vision, decide_image_input_mode
+    from tools.vision_tools import _native_tool_result_images
+    out["shown"] = _native_tool_result_images(provider, model, cfg)
+    if_it_could = decide_image_input_mode(provider, model, {**cfg, "model": {**m, "supports_vision": True}})
+    out["open"] = bool(out.get("url")) and if_it_could == "native" and _lookup_supports_vision(provider, model, cfg) is None
+else:
+    try:
+        look()
+        out["sees"] = True
+    except Exception as e:
+        out["why"] = str(e) if type(e) is ValueError else (type(e).__name__ + ": " + str(e))[:200]
+print(json.dumps(out))
+"""
+
+
+def profile_model(name: str, mode: str, script: str = PROFILE_MODEL) -> dict:
     home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
     r = compose("exec", "-T", "-u", "hermes", "-e", f"HERMES_HOME={home}", "-w", "/opt/hermes", "gateway",
-                "/opt/hermes/.venv/bin/python", "-c", PROFILE_MODEL, mode, check=False, answers=True)
+                "/opt/hermes/.venv/bin/python", "-c", script, mode, check=False, answers=True)
     for line in reversed(text(r).strip().splitlines()):
         if line.startswith("{"):
             return json.loads(line)
@@ -627,9 +699,14 @@ def context_length_wanted(env: dict[str, str]) -> str:
     return wanted
 
 
+def set_model_override(name: str, provider: str, model: str, key: str, value: str) -> None:
+    """Per model, so a bot that is switched to another model doesn't take this along."""
+    escaped = model.replace(".", "\\.")
+    hermes(name, "config", "set", f"model_overrides.{provider}.{escaped}.{key}", value)
+
+
 def configure_context_length(name: str, env: dict[str, str]) -> None:
-    """Pins the context window of the model this profile uses, as a per-model
-    override, so a bot switched to another model is not given this window."""
+    """Pins the context window of the model this profile uses."""
     wanted = context_length_wanted(env)
     if not wanted:
         return
@@ -664,14 +741,34 @@ def configure_context_length(name: str, env: dict[str, str]) -> None:
             say(f"  {label}: warning: MODEL_CONTEXT_LENGTH={tokens} is more than the {server} the server "
                 f"reports for {model}; long chats may fail until Hermes learns the real limit")
     if info.get("set") != tokens:
-        escaped = model.replace(".", "\\.")
-        hermes(name, "config", "set", f"model_overrides.{provider}.{escaped}.context_window", str(tokens))
+        set_model_override(name, provider, model, "context_window", str(tokens))
     resolved = profile_model(name, "check").get("resolved")
     if resolved == tokens:
         say(f"  {label}: context window for {model} set to {tokens:,} tokens")
     else:
         say(f"  {label}: warning: set {model}'s context window to {tokens:,}, but Hermes still resolves "
             f"{resolved}; check `hermes config get model_overrides` for this profile")
+
+
+eyes: dict[tuple, dict] = {}  # what each model said, because bots mostly share one
+
+
+def configure_eyes(name: str) -> None:
+    """Tells Hermes that this bot's model reads pictures, if it does and Hermes doesn't know. What somebody has set stays."""
+    info = profile_model(name, "known", MODEL_EYES)
+    if not info.get("open"):
+        return
+    which = provider, model, _ = info["provider"], info["model"], info["url"]
+    first = which not in eyes
+    if first:
+        eyes[which] = profile_model(name, "ask", MODEL_EYES)
+    if eyes[which].get("sees"):
+        set_model_override(name, provider, model, "supports_vision", "true")
+        say(f"  {bot_label(name)}: {model} reads pictures, so from now on it sees its Screen")
+    elif first:
+        why = without_secrets(eyes[which].get("why") or eyes[which].get("error") or "no answer")
+        say(f"  {bot_label(name)}: {model} was asked to read pictures: {why}. So it only gets a description of its Screen, and "
+            "can hardly click there outside the browser. The next apply asks again")
 
 
 # Adds `ui_meta: {hermes-bots: {}}` to profile.yaml unless it is already there.
@@ -829,6 +926,9 @@ You have your own desktop, the Screen, inside your sandbox; your web browser run
 keeps its logins. Family members can watch it and take over from the Hermes Webapp, so when a site
 needs a login, a CAPTCHA or a decision, say so and ask them to take over your Screen. They can paste
 there too (Ctrl+V, on a Mac ⌘V, or the Paste button), so nobody has to send you a password in a chat.
+With computer_use you can also click and type in other programs there. Always pass delivery_mode="foreground"
+for that: otherwise nothing arrives, even if the answer says "Clicked". Hermes may ask the person before each
+click, so for web pages use your browser tool, and your terminal for whatever can be done there.
 
 {chrome_setup(family["defaults"], CHROME_COMMAND)}
 ## How the family uses Hermes
@@ -885,6 +985,7 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
     for key, value in model_settings(env):
         hermes(name, "config", "set", key, value)
     configure_context_length(name, env)
+    configure_eyes(name)
     if spec.get("description"):
         hermes("default", "profile", "describe", name, "--text", spec["description"])
 
@@ -1163,6 +1264,7 @@ def apply_family(args: argparse.Namespace) -> None:
             hermes(other, "config", "set", key, value)
         set_family_setup(other, family)
         configure_context_length(other, env)
+        configure_eyes(other)
     configure_hub_services(family, env)
     add_paste()
     configure_signal(env)
@@ -3371,7 +3473,7 @@ def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: d
                silent: set[str]):
     """`silent` gets the bots that should reply and don't."""
     had_logins, since = set((restored.get("manifest") or {}).get("browsers") or []), time.time() - 60
-    waiting, replies = set() if ACCOUNT else set(saved_browser_profiles()), {}
+    waiting, replies, sight = set() if ACCOUNT else set(saved_browser_profiles()), {}, {}
 
     def one(bot: str) -> list[str]:
         reply = replies[bot] = ask_bot(bot) if bot not in dead | signed_in else ""
@@ -3381,6 +3483,10 @@ def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: d
         problems += [f"{what}: {r[key]}" for key, what in (("sandbox", "sandbox"), ("terminal", "terminal"), ("files", "files"),
                                                            ("screen", "Screen"), ("locks", "settings"))
                      if r.get(key, "ok") not in ("ok", "not checked")]
+        if not ACCOUNT:
+            sight[bot] = profile_model(bot, "known", MODEL_EYES)
+        if (click := r.get("click", "ok")) not in ("ok", "not checked"):
+            problems.append(f"its click tool does not start ({click}); this may help: {CMD} apply")
         if bot in waiting:
             problems.append(f"its browser logins from the backup are not back in place yet; this does it: {CMD} apply")
         elif bot in had_logins and r["browser_profile"] is False:
@@ -3404,11 +3510,18 @@ def check_bots(bots: list[str], dead: set[str], signed_in: set[str], restored: d
     talking = [b for b in good if b not in dead | signed_in]
     if talking:
         logins = " and has its browser logins" if had_logins & set(talking) else ""
-        yield ("ok", f"Each bot replies, opens its files{',' if logins else ' and'} starts its Screen{logins} ({names(talking)})")
+        screen = "its Screen" if ACCOUNT else "its Screen and click tool"
+        yield ("ok", f"Each bot replies, opens its files{',' if logins else ' and'} starts {screen}{logins} ({names(talking)})")
     if quiet := [b for b in good if b in dead]:
         yield ("skip", f"Files and Screens work ({names(quiet)}); replies need the model server first")
     if waiting := [b for b in good if b in signed_in]:
         yield ("held", f"Files and Screens work ({names(waiting)}); replies wait for go-live, with the web sign-in of their model")
+    for still_open, advice in ((True, f"{CMD} apply finds out whether it reads pictures. If it does, it gets to see the Screen itself."),
+                               (False, "Hermes knows that it reads no pictures, or the bot's config.yaml says so (supports_vision, "
+                                       "image_input_mode or auxiliary.vision), or apply can't ask this kind of model server.")):
+        if blind := [b for b in good if sight.get(b, {}).get("shown") is False and sight[b]["open"] is still_open]:
+            yield ("you", f"The model of {names(blind)} only gets a description of its Screen, so it can hardly click there "
+                   "outside the browser", advice)
 
 
 def check_approvals(bots: list[str]):

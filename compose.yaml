@@ -132,11 +132,22 @@ services:
       - source: hermes-managed
         target: /etc/hermes/config.yaml
         mode: 0444
+      # Hermes starts its click tool (computer_use) in a bot's sandbox with a `docker` that isn't told DOCKER_HOST
+      # and looks at Docker's standard address. A link there leads to sandbox-guard as well.
+      - source: docker-address
+        target: /etc/cont-init.d/04-docker-address
+        mode: 0755
       - source: page-dialogs
         target: /opt/hermes/plugins/page-dialogs/plugin.yaml
         mode: 0444
       - source: page-dialogs-code
         target: /opt/hermes/plugins/page-dialogs/__init__.py
+        mode: 0444
+      - source: click-tool
+        target: /opt/hermes/plugins/click-tool/plugin.yaml
+        mode: 0444
+      - source: click-tool-code
+        target: /opt/hermes/plugins/click-tool/__init__.py
         mode: 0444
     healthcheck:
       test: ["CMD-SHELL", "test -S /opt/data/gateway.sock"]
@@ -271,6 +282,11 @@ configs:
         docker_orphan_reaper: false
       bot_desktop:
         placement: terminal
+  docker-address:
+    content: |
+      #!/bin/sh
+      # Group hermes, because Hermes's own start-up adds its user to whatever group it finds at this address.
+      ln -sfn /run/sandbox/docker.sock /run/docker.sock && chown -h root:hermes /run/docker.sock
   family-dashboards:
     content: |
       #!/command/with-contenv sh
@@ -308,6 +324,23 @@ configs:
           if not hasattr(DialogSupervisionMixin, "_install_dialog_bridge"):
               raise RuntimeError("this Hermes does it in another way, so this plugin does nothing")
           DialogSupervisionMixin._install_dialog_bridge = leave_the_page_alone
+  click-tool:
+    content: |
+      name: click-tool
+      version: 1.0.0
+      description: Lets a bot use its Screen's click tool also while approvals are off
+      kind: backend
+  click-tool-code:
+    content: |
+      from tools.computer_use import cua_backend, tool
+
+
+      def register(ctx):
+          # With approvals off, Hermes wants to run the click tool without limits, and in this container instead of the bot's
+          # sandbox. It isn't installed here. So it always runs in the way that is set, as with approvals on.
+          if not (hasattr(tool, "_cua_permission_mode") and hasattr(cua_backend, "_cua_configured_permission_mode")):
+              raise RuntimeError("this Hermes does it in another way, so this plugin does nothing")
+          tool._cua_permission_mode = lambda session_id: cua_backend._cua_configured_permission_mode()
 
 networks:
   gateway-net:
