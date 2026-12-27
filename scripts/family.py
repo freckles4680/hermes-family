@@ -58,6 +58,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / ".env"
 FAMILY_FILE = ROOT / "family.toml"
 SANDBOX_IMAGE = "nousresearch/hermes-sandbox:desktop"
+CHROME = ROOT / "scripts" / "chrome"  # Google Chrome for the bots' Screens
 A2A_PORT = 9900
 FIRST_DASHBOARD_PORT = 9201
 CMD = os.environ.get("FAMILY_CMD", "python scripts/family.py")  # how the user started us, for hints
@@ -706,6 +707,54 @@ if new != old:
     if not backup.exists():
         backup.write_text(old)
     path.write_text(new)
+    print("changed")
+"""
+
+
+def time_zone(defaults: dict) -> str:
+    """The one in family.toml, or else this machine's, because containers are on UTC. (This may run in one itself: then the
+    launcher passes on where this machine keeps it.)"""
+    place = os.environ.get("FAMILY_LOCALTIME") or os.path.realpath("/etc/localtime")
+    zone = str(defaults.get("time_zone") or place.partition("/zoneinfo/")[2] or "Etc/UTC")
+    return zone if re.fullmatch(r"[\w+/-]+", zone) else die("time_zone in family.toml must be a name such as America/Chicago")
+
+
+def chrome_files(defaults: dict) -> dict[str, str]:
+    """What gets Google Chrome for a bot's Screen and starts it there, by file name."""
+    files = {name: (CHROME / name).read_text(encoding="utf-8") for name in ("get-google-chrome", "google-chrome", "policy.json")}
+    return files | {"google-chrome": files["google-chrome"].replace("@TIME_ZONE@", time_zone(defaults))}
+
+
+def chrome_setup(defaults: dict, command: str) -> str:
+    """For a bot's setup text: which browser it uses on its Screen, and how it gets it."""
+    return "" if not defaults.get("headed_browser", True) else f"""\
+On your Screen, always use the real Google Chrome, never "Chrome for Testing" or Chromium. Hermes itself
+only comes with Chrome for Testing. So each time you start on something that needs your browser, also when
+a subagent will do it, first run this in your terminal, with a timeout of 600 seconds:
+
+    {command}
+
+The first time it downloads Google Chrome, later it only takes a moment. Your browser tool and the Browser
+icon on the Screen then start it. If it fails, say so; don't go on with another browser.
+
+To websites it has to look like a person's browser. So only use your browser tool, never Playwright,
+Selenium or flags such as --enable-automation or --headless, which tell every website that it is
+automated. And since your tool opens hidden tabs, start with new_tab(), activate_tab(current_tab()) and
+wait(1), and only then goto_url(...). The website, and whoever watches your Screen, then gets a normal
+window.
+"""
+
+
+# A bot sees its skills folder in its sandbox (read-only, as /root/.hermes/skills), also in one that is running already.
+CHROME_COMMAND = "bash /root/.hermes/skills/google-chrome/get-google-chrome"
+SET_CHROME = r"""
+import json, os, pathlib, sys
+os.umask(0o022)
+folder = pathlib.Path(sys.argv[1], "skills", "google-chrome")
+folder.mkdir(parents=True, exist_ok=True)
+for name, content in json.load(sys.stdin).items():
+    (folder / f"{name}.new").write_text(content)
+    (folder / f"{name}.new").replace(folder / name)  # in one go, because a bot may be running it
 """
 
 
@@ -748,6 +797,7 @@ You have your own desktop, the Screen, inside your sandbox; your web browser run
 keeps its logins. Family members can watch it and take over from the Hermes Webapp, so when a site
 needs a login, a CAPTCHA or a decision, say so and ask them to take over your Screen.
 
+{chrome_setup(family["defaults"], CHROME_COMMAND)}
 ## How the family uses Hermes
 - They talk to you in the Hermes Webapp (also on their phones). Each member signs in and lands on
   their own bot, and everyone can see every bot.
@@ -771,6 +821,13 @@ instead. If a third party really is the only way, say what would go to whom, and
     return text
 
 
+def set_family_setup(name: str, family: dict) -> None:
+    set_instructions(name, family_setup(name, family))
+    home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
+    compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c", SET_CHROME, home,
+            stdin=json.dumps(chrome_files(family["defaults"])).encode())
+
+
 def set_instructions(name: str, instructions: str) -> None:
     home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
     result = compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
@@ -778,6 +835,8 @@ def set_instructions(name: str, instructions: str) -> None:
     if result.returncode != 0:
         say(f"  {bot_label(name)}: family setup not written to SOUL.md "
             f"({text(result).strip().splitlines()[-1] if text(result).strip() else 'error'})")
+    elif text(result).strip() == "changed":  # chats that are open have the old text until they are told, too
+        hermes(name, "sessions", "refresh-prompts", check=False)
 
 
 def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], existing: set[str]) -> None:
@@ -799,7 +858,7 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
     home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
     if spec.get("soul"):
         write_in_gateway(f"{home}/SOUL.md", spec["soul"].strip() + "\n")
-    set_instructions(name, family_setup(name, family))
+    set_family_setup(name, family)
     # Bot Mode marker: gives the profile's "Bot Chat" the message_agent tool
     # and a roster of the other bots. Hermes has no CLI for this yet.
     compose("exec", "-T", "-u", "hermes", "gateway", "/opt/hermes/.venv/bin/python", "-c",
@@ -1059,7 +1118,7 @@ def apply_family(args: argparse.Namespace) -> None:
     # Profiles made in the Webapp (not in family.toml) get the family
     # instructions and the context window too; nothing else about them changes.
     for other in sorted(existing - {"default", *(m["name"] for m in family["member"])}):
-        set_instructions(other, family_setup(other, family))
+        set_family_setup(other, family)
         configure_context_length(other, env)
     configure_hub_services(family, env)
     configure_signal(env)

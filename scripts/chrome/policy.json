@@ -1,0 +1,7 @@
+{
+  "CommandLineFlagSecurityWarningsEnabled": false,
+  "GenAILocalFoundationalModelSettings": 1,
+  "MetricsReportingEnabled": false,
+  "SyncDisabled": true,
+  "TranslateEnabled": false
+}

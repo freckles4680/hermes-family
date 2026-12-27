@@ -1,0 +1,47 @@
+#!/bin/bash
+# Starts Google Chrome on a bot's Screen the way a person would. Hermes calls this with the flags that it gives to the
+# browser of its image, "Chrome for Testing"; the ones for automated tests stop here. A website notices one of those: with
+# --remote-debugging-port=0 Chrome tells every site that it is automated (navigator.webdriver). With any other port it
+# doesn't, but then it doesn't write down for Hermes either which port that is, so this does.
+export TZ="@TIME_ZONE@"   # a container is on UTC, which websites see, and people on the Screen
+flags=() profile="" port=""
+for flag; do
+	case "$flag" in
+	--test-type* | --enable-automation | --disable-*) ;;
+	--remote-debugging-port=0) port=any ;;
+	--user-data-dir=*) profile="${flag#*=}" flags+=("$flag") ;;
+	*) flags+=("$flag") ;;
+	esac
+done
+
+base="$(dirname "$(readlink -f "$0")")"
+chrome="$base/google/chrome"
+if [ ! -s "$chrome/version" ]; then   # only in a separate account: a sandbox gets this script after Chrome
+	[ -n "$profile" ] || { echo "Google Chrome isn't here yet: get-google-chrome gets it" >&2; exit 1; }
+	(setsid get-google-chrome 2>&1 &) | cat >&2   # on its own, so that it goes on when Hermes gives up on this start
+	[ -s "$chrome/version" ] || exit 1
+fi
+
+# The image's browser can be newer than Google Chrome, which then opens with "Profile error occurred": it can't read that
+# one's list of web apps. (It would start a new list by itself. Sign-ins are somewhere else.)
+major() { grep -o '^[^.]*' | grep -o '[0-9]*$'; }
+if [ -e "$profile/Last Version" ]; then
+	last=$(major < "$profile/Last Version") mine=$(major < "$chrome/version")
+	[ "${last:-0}" -le "${mine:-0}" ] || for list in "$profile"/*/"Sync Data"; do mv -T "$list" "$list.$last" 2> /dev/null; done
+fi
+
+if [ -n "$port" ] && [ -n "$profile" ]; then
+	until port=$((20000 + RANDOM % 12000)); ! (: < "/dev/tcp/127.0.0.1/$port") 2> /dev/null; do :; done
+	flags=("--remote-debugging-port=$port" "${flags[@]}")
+	(while kill -0 $$; do   # as long as Chrome runs, which takes over this process below
+		path=$(curl -s -m 2 --noproxy '*' "http://127.0.0.1:$port/json/version" | grep -o '/devtools/browser/[0-9a-f-]*')
+		if [ -n "$path" ]; then
+			printf '%s\n%s' "$port" "$path" > "$profile/DevToolsActivePort.new"
+			exec mv "$profile/DevToolsActivePort.new" "$profile/DevToolsActivePort"
+		fi
+		sleep 0.1
+	done 2> /dev/null &)
+elif [ -n "$port" ]; then
+	flags+=(--remote-debugging-port=0)
+fi
+exec "$chrome/google-chrome" "${flags[@]}"

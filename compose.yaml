@@ -11,7 +11,7 @@
 #   door           The one address the family opens. Each member signs in with
 #                  their own password and is routed to their own dashboard.
 #   sandbox-host   A private Docker daemon. Each profile's terminal, files,
-#                  desktop screen and headed Chromium run in that profile's own
+#                  desktop screen and headed browser run in that profile's own
 #                  container here, never in the gateway.
 #   sandbox-guard  The only Docker socket the gateway is given: a filter that
 #                  lets it start locked-down sandboxes and nothing else.
@@ -34,6 +34,7 @@ x-hermes: &hermes
   environment: &hermes-env
     HERMES_UID: "10000"
     HERMES_GID: "10000"
+    BH_TAB_MARKER: "0"   # or the browser tool puts a 🐴 before the title of each page it opens, for every website to read
     # Every `docker` call Hermes makes goes through sandbox-guard.
     DOCKER_HOST: unix:///run/sandbox/docker.sock
 

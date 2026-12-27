@@ -22,7 +22,7 @@ one script.
 ┌─────────────────────────────▼──────────────────────────────────────────┐
 │ sandbox-host (private Docker daemon)                                   │
 │   [hub sandbox] [husband sandbox] [wife sandbox]                       │
-│   each: its own shell, files, Xfce desktop and headed Chromium         │
+│   each: its own shell, files, Xfce desktop and Google Chrome           │
 │   internet: yes · your LAN, the host, each other: no                   │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -187,9 +187,24 @@ For the hub (Hermes's default profile) and for every member:
   the memory/CPU limits from `family.toml`. The bot's shell, file tools and code execution run in its own
   container.
 - **Headed browser.** `browser.headed: true` and `bot_desktop.placement: terminal`: the bot's desktop
-  screen and Chromium run *inside that same sandbox*, and Hermes refuses to fall back to the gateway.
+  screen and browser run *inside that same sandbox*, and Hermes refuses to fall back to the gateway.
   Browser logins persist per bot, across restarts and updates; `./family update --sandboxes` carries
   them over to the rebuilt sandbox.
+- <a id="google-chrome"></a>**Google Chrome on the Screen.** Hermes's images only have "Chrome for Testing", which tells every
+  website that it is automated. So every bot is told to use the real Google Chrome instead, and to run a script each time
+  before it uses its browser. If Google Chrome isn't there yet, or is more than two weeks old, that gets it from Google: about
+  130 MB to download, and 460 MB on the disk, for each bot. From then on the bot's browser tool and the Browser icon on its
+  Screen both start Google Chrome. (Before, the icon still opens Chrome for Testing.)
+  - The flags for automated tests that Hermes passes (`--test-type`, `--remote-debugging-port=0` and a row of
+    `--disable-...`) stop at `scripts/chrome/google-chrome`. Of the unusual ones only `--no-sandbox` is left, which no
+    website can see: inside a container Chrome doesn't start without it.
+  - Hermes's browser tool also puts a 🐴 before the title of each page, and opens its pages in hidden tabs. Websites can see
+    both, so `BH_TAB_MARKER` in the Compose files turns the first off, and every bot is told to bring its tab to the front.
+    That way you also see on the Screen what it is doing.
+  - Websites see this machine's time zone instead of UTC. If that isn't yours, or on Windows, put
+    `time_zone = "America/Chicago"` under `[defaults]` in `family.toml`, and `apply`.
+  - What a website can still notice: that there is no graphics card (no WebGL) and no sound, and how fast a bot clicks and
+    types. CAPTCHAs are for a person, who takes over the Screen.
 - **Messaging between bots**, two ways:
   - *Bot Mode* (`message_agent`): Hermes's native bot-to-bot messaging with a roster of who does what.
     Available in each bot's permanent "Bot Chat".
@@ -201,14 +216,15 @@ For the hub (Hermes's default profile) and for every member:
   bots and how to reach them, that its tools run in its own sandbox (files in `/workspace` and `/root`,
   no home network, no way to host something Hermes can reach), how to hand over a file
   (`MEDIA:/workspace/<file>`), its Screen, Routines and the Library, that some tools are found with
-  `tool_search`, to load the `hermes-agent` skill for questions about Hermes, and to keep the family's
+  `tool_search`, to load the `hermes-agent` skill for questions about Hermes, to use only the real
+  [Google Chrome](#google-chrome) on its Screen, never Chrome for Testing, and to keep the family's
   data away from third parties unless it is absolutely necessary (no Gmail through an outside MCP
   service such as Composio; ask first if a third party is the only way). Hermes's own prompt
   only says "terminal backend: docker" and points bots at `/opt/data` paths their tools cannot see.
 - **Family instructions.** The `instructions` text in `family.toml` follows in the same block. The block
   sits at the end of the file; the rest of `SOUL.md` is never changed, the block is updated in place, and
-  the first change keeps a copy of the original as `SOUL.md.before-family-instructions`. New chats pick
-  it up; chats already open keep the prompt they started with. (The optional per-member `soul` setting
+  the first change keeps a copy of the original as `SOUL.md.before-family-instructions`. After a
+  change, open chats get the new text with their next message. (The optional per-member `soul` setting
   is different: it replaces that member's whole `SOUL.md` on every `apply`.)
 - **File tools in the sandbox.** The official image limits Hermes's file tools to `/opt/data`, which only
   exists in the gateway, so `write_file` and `patch` refused every file in a bot's sandbox.
@@ -318,7 +334,9 @@ Good to know:
   container: they can read each other's files and keys, but nothing of another account.
 - **Where a bot works.** Its terminal, files, code, browser and [live Screen](#what-apply-sets-up) are in the account's
   container, next to Hermes itself. It is not root there and has no `apt`; it installs software under `/opt/data`
-  (Python packages in a venv, `npm install -g --prefix /opt/data/.local`), where it stays through updates.
+  (Python packages in a venv, `npm install -g --prefix /opt/data/.local`), where it stays through updates. Its browser is
+  the real [Google Chrome](#google-chrome), one for all bots of the account. The first bot to use it downloads it, or your
+  first click on the Browser icon of its Screen, which then takes a while to open. So does the first use after each update.
 - **Bots don't ask before they run a command**, because they only reach their own account, and because a Routine has
   nobody to ask. They could still damage their own account's data, so make backups. To be asked, set
   `approvals = "smart"` under `[defaults]` in `family.toml` and run `apply`; Routines then refuse risky commands. If
@@ -494,8 +512,9 @@ After the update, for each sandbox that runs an older image, it:
    the browser first starts, and restarts the gateway so Screens and browsers use the new sandboxes.
 
 Kept: everything under `/workspace` and `/root`, the browser's logins, and its downloads (everything in
-`/home/pn` except hidden files). Lost with each old sandbox: software installed anywhere else, and anything
-the bot left running there (a server, a download). Sandboxes already on the new image are left alone.
+`/home/pn` except hidden files). Lost with each old sandbox: software installed anywhere else (each bot downloads
+[Google Chrome](#google-chrome) again before it uses its browser), and anything the bot left running there (a
+server, a download). Sandboxes already on the new image are left alone.
 
 What is saved waits on the sandbox daemon's own volume, which neither the gateway nor any bot can see, and is
 deleted once it is back. If it could not be put back, it stays there and the next `update --sandboxes` tries
@@ -788,7 +807,7 @@ scripted tool calls:
 - Building from empty volumes with `init` and `apply`; all five services healthy.
 - A terminal call from each of three profiles landing in three separate sandbox containers, each seeing
   only its own files.
-- A browser call starting Xvnc, Xfce and a non-headless Chromium inside the profile's sandbox.
+- A browser call starting Xvnc, Xfce and a non-headless browser inside the profile's sandbox.
 - `message_agent` and `a2a_call` delivering between profiles, with the sender identified.
 - The door: no login and wrong password refused, each login reaching only its own profile, a request for
   another profile refused, WebSocket upgrade working.
@@ -810,6 +829,13 @@ scripted tool calls:
   browser's DevTools protocol; the test machine has no internet, so no real site login) was still there
   in the rebuilt sandbox. A leftover saved profile was put back on a later run (hub included) and was
   not copied over a browser used since.
+- Google Chrome on the Screen, in the shared family and in a separate account: a bot's first use, with the image's
+  browser still open and signed in to a test site; starting it with the Browser icon, before and while a bot uses it; a
+  download that fails, is cut off, is damaged or takes too long, and a full disk; a new version after two weeks, also while
+  the old one is in use; a sandbox replaced by `update --sandboxes`; and a chat that was open before. The sign-ins stayed.
+  A test page saw the same as with a Google Chrome started by hand (name, version, headers, `navigator.webdriver` off),
+  except for the voices and the time zone. Google's server was out of reach, so a stand-in offered the files of its version
+  159.0.8154.58.
 - `signal groups` against a stand-in for signal-cli's JSON-RPC (its field names checked in signal-cli
   0.14.11's code): an allowed group, the home channel, a group the account left, `*`, an allowed ID that
   is no longer one of the account's groups, and a bot whose number the service does not hold.

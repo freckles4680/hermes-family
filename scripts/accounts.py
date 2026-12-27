@@ -53,8 +53,9 @@ from family import (
     ACCOUNT, ACCOUNT_KEYS as KEYS, CLOSE_BROWSERS, CMD, DATA_VOLUME, ENV_FILE, FAMILY_FILE, HOLD_FILE, MODEL_KEYS,
     NAME_RE, ROOT, SIGNAL_PROFILES, SIGNAL_URL, STILL_ON, SWAP, VM_ADDRESS, Backup, BackupFile, append_env, ask, ask_yes,
     backup_folder, bot_label, by_hand, check_autonomy, check_everything, check_machine, check_private, check_reboot,
-    check_script, check_space, compose, configure_context_length, confirm, confirm_takeover, count_data, data_differences,
-    data_folder_problem, data_tools, data_tools_name, die, docker, env_key, env_lines, finish_restore, fit_addresses,
+    check_script, check_space, chrome_files, chrome_setup, compose, configure_context_length, confirm, confirm_takeover,
+    count_data, data_differences, data_folder_problem,
+    data_tools, data_tools_name, die, docker, env_key, env_lines, finish_restore, fit_addresses,
     from_outside, gateway_python, get_hermes, git, held, hermes_image, helper, hermes, hermes_in_use, https_addresses,
     in_tools, last_json, lines_of, link_signal, list_profiles, load_family, machine_addresses, masked, model_settings,
     must_say, network_shares, on_docker_desktop, other_folder, other_machine, own_like_folder, parse_env, ports_in_use,
@@ -203,7 +204,7 @@ def locked(defaults: dict) -> dict:
             "plugins": {"disabled": []},
             "dashboard": {"public_url": "", "trusted_proxies": []},
             **({"approvals": {"mode": mode}} if mode else {}),
-            "browser": {"headed": headed},
+            "browser": {"headed": headed, **({"executable_path": "/var/tmp/google-chrome"} if headed else {})},
             "bot_desktop": {"auto_start": headed}}
 
 
@@ -264,9 +265,11 @@ def use(name: str) -> dict[str, str]:
              *[f for f in ["compose.account.override.yaml"] if (ROOT / f).exists()], *([HOLD_FILE] if "HOLD" in mine else [])]
     lock = locked(defaults)
     screen = lock.pop("bot_desktop")
+    chrome = dict(zip(("ACCOUNT_CHROME_GET", "ACCOUNT_CHROME_START", "ACCOUNT_CHROME_POLICY"), chrome_files(defaults).values()))
     contents = {"ACCOUNT_ENV": sign_in(name, mine.get("LOGIN_PASSWORD", ""), mine.get("SESSION_SECRET", "")),
                 "ACCOUNT_LOCKS": "\n".join(f"{key}: {json.dumps(value)}" for key, value in lock.items()),
                 "ACCOUNT_SCREEN": f"auto_start: {json.dumps(screen['auto_start'])}",
+                **chrome,
                 "ACCOUNT_TERMINAL": "# as each bot has it"}  # for the hold file, where the shared stack says `docker`
     ACCOUNT.clear()
     ACCOUNT.update({
@@ -377,6 +380,7 @@ You have your own desktop, the Screen. Your web browser runs on it visibly and k
 watch it and take over in the Hermes Webapp, so when a site needs a login, a CAPTCHA or a decision, say so and ask
 for that.
 
+{chrome_setup(fam["defaults"], "get-google-chrome")}
 ## How {them} use{"" if shared else "s"} Hermes
 - In the Hermes Webapp, also on a phone{", and over Signal if it is set up" if not others else ", and over Signal"}.
 - Routines (called Scheduled jobs in the classic look) run on their own and report back; you can create them with

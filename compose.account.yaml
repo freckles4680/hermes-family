@@ -15,6 +15,7 @@ x-hermes: &hermes
   environment: &hermes-env
     HERMES_UID: "10000"
     HERMES_GID: "10000"
+    BH_TAB_MARKER: "0"   # or the browser tool puts a 🐴 before the title of each page it opens, for every website to read
 
 x-label: &label
   hermes.account: ${ACCOUNT:?start this through ./accounts}
@@ -60,7 +61,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     volumes:
       - hermes-data:/opt/data
-    shm_size: 1g                # Chromium keeps its pages in there
+    shm_size: 1g                # the browser keeps its pages in there
     configs:
       - source: sign-in
         target: /etc/hermes/.env
@@ -77,6 +78,15 @@ services:
       - source: watch
         target: /etc/services.d/watch/run
         mode: 0755
+      - source: get-google-chrome
+        target: /usr/local/bin/get-google-chrome
+        mode: 0755
+      - source: google-chrome
+        target: /var/tmp/google-chrome
+        mode: 0755
+      - source: chrome-policy
+        target: /etc/opt/chrome/policies/managed/hermes.json
+        mode: 0444
     healthcheck:
       test: ["CMD-SHELL", "grep -q '@hermes-firewall$$' /proc/net/unix && curl -fsS -m 4 -o /dev/null http://127.0.0.1:9120/api/health"]
       interval: 5s
@@ -193,6 +203,14 @@ configs:
         if [ "$$(/command/s6-svstat -o wantedup /run/hermes-service/gateway-default 2>&1)" = false ]; then off=$$((off + 1)); else off=0; fi
         [ $$off -lt 60 ] || again "Hermes was stopped five minutes ago"
       done
+  # Google Chrome for the Screens, which the image doesn't have (scripts/chrome). A bot gets it with the first of these,
+  # into /var/tmp: so each update of this container brings a new one. Hermes starts it through the second.
+  get-google-chrome:
+    content: ${ACCOUNT_CHROME_GET:?}
+  google-chrome:
+    content: ${ACCOUNT_CHROME_START:?}
+  chrome-policy:
+    content: ${ACCOUNT_CHROME_POLICY:?}
 
 volumes:
   hermes-data:      # everything of this account's Hermes: agents, chats, memory, keys, files, browser logins

@@ -1,0 +1,61 @@
+#!/bin/bash
+# Gets Google Chrome for a bot's Screen, which the images of Hermes don't have. A bot runs this before it uses its browser.
+# When Chrome is there already, this only takes a moment. A new version comes out every two weeks, so then it is replaced.
+set -uo pipefail; umask 022
+here="$(dirname "$(readlink -f "$0")")"
+base=/opt
+[ -w "$base" ] || base=/var/tmp   # in its sandbox a bot of the shared family is root; in a separate account it isn't
+chrome="$base/google/chrome" new="$base/google-chrome.new"
+
+fail() { echo "$1. Tell the user, and don't use Chrome for Testing or Chromium instead." >&2; exit 1; }
+in_use() { pgrep -f "^$chrome/" > /dev/null; }
+old_browser() { pgrep -fa '^[^ ]*/chrome .*/bot-desktop/browser-profile' | grep -v -e ' --type=' -e " $chrome/" | cut -d ' ' -f 1; }
+
+# Chrome is put together in $new and only takes its place once it runs. So when this fails or is cut off, an older one stays.
+get() {
+	mkdir -p "$new" "$base/google" &&
+		curl -fsSL --retry 3 --connect-timeout 20 --speed-time 30 "$@" -o "$new/deb" \
+			"https://dl.google.com/linux/direct/google-chrome-stable_current_$(dpkg --print-architecture).deb" &&
+		dpkg-deb --fsys-tarfile "$new/deb" | tar -xC "$new" --strip-components=3 ./opt/google/chrome &&
+		"$new/chrome/chrome" --version > "$new/chrome/version" 2> /dev/null && [ -s "$new/chrome/version" ] && ! in_use &&
+		{ [ ! -e "$chrome" ] || mv -T "$chrome" "$new/old"; } && mv -T "$new/chrome" "$chrome"
+}
+
+exec 9> "$base/.google-chrome.lock" && flock 9   # one at a time
+trap 'rm -rf "$new"' EXIT
+if [ ! -s "$chrome/version" ]; then
+	echo "Getting Google Chrome..."
+	get || fail "Google Chrome could not be downloaded, or doesn't run here"
+elif [ -z "$(find "$chrome/version" -mtime -14)" ] && ! in_use; then
+	echo "Getting a newer Google Chrome..."
+	get --max-time 300 --retry-max-time 300 || {
+		echo "That didn't work this time, so the one that is here stays. The next try is tomorrow."
+		touch -d '13 days ago' "$chrome/version"
+	}
+fi
+
+# In a sandbox Hermes always takes the browser of its image, so what starts Google Chrome goes in that one's place. (A
+# separate account has it in place.) The Browser icon of the Screen shows the logo beside it, once its dock is told.
+for theirs in /opt/playwright/chromium-*/chrome-linux*/chrome; do
+	[ -e "$theirs" ] || [ -L "$theirs" ] || continue
+	{
+		install -Dm 644 "$here/policy.json" /etc/opt/chrome/policies/managed/hermes.json &&
+			install -m 755 "$here/google-chrome" "$base/" && ln -sf "$base/google-chrome" "$theirs"
+	} || fail "Google Chrome could not be set up"
+done
+ln -sf "$chrome/product_logo_48.png" "$base/"
+grep -lsx 'Name=Browser' {/tmp/hermes-bot-desktop/*,/opt/data/{,profiles/*/}bot-desktop}/xdg/xfce4/panel/*/hermes.desktop |
+	while read -r icon; do
+		grep -qx "Icon=$base/product_logo_48.png" "$icon" || sed -i "s|^Icon=.*|Icon=$base/product_logo_48.png|" "$icon"
+	done
+
+# What is open on the Screen may still be the image's browser. It has to close, so that the next use starts Google Chrome.
+# (In a sandbox it runs as another user. Root can't end that one's processes there, but it can become that user.)
+for pid in $(old_browser); do
+	kill "$pid" 2> /dev/null || setpriv --reuid="$(stat -c %u "/proc/$pid")" kill "$pid"
+	echo "The old browser was open and gets closed. Your browser tool's next call may fail because of that: just repeat it."
+done
+for _ in $(seq 50); do [ -n "$(old_browser)" ] || break; sleep 0.2; done
+[ -z "$(old_browser)" ] || fail "Google Chrome is here, but the old browser on your Screen doesn't close"
+
+echo "$(xargs < "$chrome/version") is ready: your browser tool and the Browser icon on your Screen use it."
