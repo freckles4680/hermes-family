@@ -132,6 +132,12 @@ services:
       - source: hermes-managed
         target: /etc/hermes/config.yaml
         mode: 0444
+      - source: page-dialogs
+        target: /opt/hermes/plugins/page-dialogs/plugin.yaml
+        mode: 0444
+      - source: page-dialogs-code
+        target: /opt/hermes/plugins/page-dialogs/__init__.py
+        mode: 0444
     healthcheck:
       test: ["CMD-SHELL", "test -S /opt/data/gateway.sock"]
       interval: 5s
@@ -280,6 +286,28 @@ configs:
           done ) &
       done < /etc/family/members
       wait
+  # In one tab, often the one a person has open, Hermes's browser tool replaces the page's alert(), confirm() and prompt().
+  # Every website can see that. And when it then asks something, the Screen doesn't show it, and the bot gets stuck. The tool
+  # doesn't need this with a real Chrome, but has no setting for it, so this small plugin of Hermes takes it out.
+  page-dialogs:
+    content: |
+      name: page-dialogs
+      version: 1.0.0
+      description: Leaves a web page's alert, confirm and prompt as they are, so that they show on a bot's Screen
+      kind: backend
+  page-dialogs-code:
+    content: |
+      from browser.supervisor_dialogs import DialogSupervisionMixin
+
+
+      async def leave_the_page_alone(self, session_id):
+          pass
+
+
+      def register(ctx):
+          if not hasattr(DialogSupervisionMixin, "_install_dialog_bridge"):
+              raise RuntimeError("this Hermes does it in another way, so this plugin does nothing")
+          DialogSupervisionMixin._install_dialog_bridge = leave_the_page_alone
 
 networks:
   gateway-net:

@@ -193,7 +193,7 @@ For the hub (Hermes's default profile) and for every member:
 - <a id="google-chrome"></a>**Google Chrome on the Screen.** Hermes's images only have "Chrome for Testing", which tells every
   website that it is automated. So every bot is told to use the real Google Chrome instead, and to run a script each time
   before it uses its browser. If Google Chrome isn't there yet, or is more than two weeks old, that gets it from Google: about
-  130 MB to download, and 460 MB on the disk, for each bot. From then on the bot's browser tool and the Browser icon on its
+  150 MB to download, and 460 MB on the disk, for each bot. From then on the bot's browser tool and the Browser icon on its
   Screen both start Google Chrome. (Before, the icon still opens Chrome for Testing.)
   - The flags for automated tests that Hermes passes (`--test-type`, `--remote-debugging-port=0` and a row of
     `--disable-...`) stop at `scripts/chrome/google-chrome`. Of the unusual ones only `--no-sandbox` is left, which no
@@ -201,16 +201,20 @@ For the hub (Hermes's default profile) and for every member:
   - Hermes's browser tool also puts a 🐴 before the title of each page, and opens its pages in hidden tabs. Websites can see
     both, so `BH_TAB_MARKER` in the Compose files turns the first off, and every bot is told to bring its tab to the front.
     That way you also see on the Screen what it is doing.
+  - In one tab, often the one you have open yourself, that tool replaces the page's own questions (`alert()`, `confirm()`,
+    `prompt()`). Websites can see that too, the question doesn't show on the Screen, and the bot gets stuck at it. The small
+    plugin `page-dialogs` in the Compose files takes that out. (If nobody answers for five minutes, Hermes presses Cancel.)
   - Websites see this machine's time zone instead of UTC. If that isn't yours, or on Windows, put
     `time_zone = "America/Chicago"` under `[defaults]` in `family.toml`, and `apply`.
-  - What a website can still notice: that there is no graphics card (no WebGL) and no sound, and how fast a bot clicks and
-    types. CAPTCHAs are for a person, who takes over the Screen.
+  - What a website can still notice: that there is no graphics card (no WebGL) and no sound, and how a bot works: its mouse
+    jumps from one click to the next, and its text is there all at once. CAPTCHAs are for a person, who takes over the Screen.
 - <a id="paste"></a>**Pasting into the Screen.** Hermes's viewer drops what you paste, so `apply` adds a small plugin to the
   Webapp. After Take over, Ctrl+V (on a Mac ⌘V) pastes what you copied on your own computer. In a terminal on the Screen it
   is Ctrl+Shift+V, except on a Mac. The Paste button beside Hand back does the same, also on a phone. There you also get a
   Type button, because the Screen doesn't open a phone's keyboard.
   - If your browser doesn't let the button read the clipboard, a box opens to paste into.
-  - It takes text, up to 256 KB at a time. Hermes blocks the other way, from the Screen to your computer.
+  - It takes text, up to 256 KB at a time. Hermes blocks the other way, from the Screen to your computer. What you copy on
+    the Screen itself with Ctrl+C, you paste there with Ctrl+V, also on a Mac.
   - Once you hand back, what you pasted is gone from the Screen's clipboard, so the bot can't read a password there.
   - To do without it in a browser, switch it off there: Ctrl+K in the Webapp, then type its name, `Paste into the Screen`.
     (Uninstall doesn't last: the next `apply` brings it back.)
@@ -843,9 +847,11 @@ scripted tool calls:
   browser still open and signed in to a test site; starting it with the Browser icon, before and while a bot uses it; a
   download that fails, is cut off, is damaged or takes too long, and a full disk; a new version after two weeks, also while
   the old one is in use; a sandbox replaced by `update --sandboxes`; and a chat that was open before. The sign-ins stayed.
-  A test page saw the same as with a Google Chrome started by hand (name, version, headers, `navigator.webdriver` off),
-  except for the voices and the time zone. Google's server was out of reach, so a stand-in offered the files of its version
-  159.0.8154.58.
+  A test page saw the same as with a Google Chrome started by hand (name, version, headers, `navigator.webdriver` off, and
+  every name in the page's `window`), except for the voices and the time zone. That was also so in a tab that a person had
+  opened, and in later chats. When the page asked something, a person at the Screen could answer it, and so could the bot.
+  The download from Google itself was tested in a single sandbox (version 159.0.8154.112). The test family and the account
+  had no internet, so there a stand-in for Google's server offered the same files.
 - Pasting into the Screen, in the shared family and in a separate account: with Chromium, also as a Mac and as a phone, and
   with real key presses in Firefox 162 and in WebKitGTK 2.52, which has Safari's engine. Into a web page, the address bar and
   a terminal; umlauts, emoji and line breaks; with something copied on the Screen in between; more than 256 KB; a browser
