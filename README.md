@@ -205,6 +205,15 @@ For the hub (Hermes's default profile) and for every member:
     `time_zone = "America/Chicago"` under `[defaults]` in `family.toml`, and `apply`.
   - What a website can still notice: that there is no graphics card (no WebGL) and no sound, and how fast a bot clicks and
     types. CAPTCHAs are for a person, who takes over the Screen.
+- <a id="paste"></a>**Pasting into the Screen.** Hermes's viewer drops what you paste, so `apply` adds a small plugin to the
+  Webapp. After Take over, Ctrl+V (on a Mac ⌘V) pastes what you copied on your own computer. In a terminal on the Screen it
+  is Ctrl+Shift+V, except on a Mac. The Paste button beside Hand back does the same, also on a phone. There you also get a
+  Type button, because the Screen doesn't open a phone's keyboard.
+  - If your browser doesn't let the button read the clipboard, a box opens to paste into.
+  - It takes text, up to 256 KB at a time. Hermes blocks the other way, from the Screen to your computer.
+  - Once you hand back, what you pasted is gone from the Screen's clipboard, so the bot can't read a password there.
+  - To do without it in a browser, switch it off there: Ctrl+K in the Webapp, then type its name, `Paste into the Screen`.
+    (Uninstall doesn't last: the next `apply` brings it back.)
 - **Messaging between bots**, two ways:
   - *Bot Mode* (`message_agent`): Hermes's native bot-to-bot messaging with a roster of who does what.
     Available in each bot's permanent "Bot Chat".
@@ -404,8 +413,9 @@ Then give each bot a number. There are two ways:
 ### An https address for each account
 
 A bot's [live Screen](#what-apply-sets-up) needs `https://`, and so do the microphone and notifications on phones. (To see
-the Screen, right-click the bot in the Webapp's Bots list, or press and hold on a phone, then Open Screen.) With
-Tailscale, every account gets a name of its own; `./accounts check` prints the steps with the right addresses:
+the Screen, click Screen below the bot's name in the Webapp. In Hermes's classic look, right-click the bot in the Bots list,
+or press and hold on a phone, then Open Screen.) With Tailscale, every account gets a name of its own; `./accounts check`
+prints the steps with the right addresses:
 
 1. In the [Tailscale console](https://login.tailscale.com/admin/services): Advertise > Define a Service, name
    `hermes-NAME`, port 443. (The machine needs a [tag](https://tailscale.com/kb/1068/tags) to offer services.)
@@ -836,6 +846,10 @@ scripted tool calls:
   A test page saw the same as with a Google Chrome started by hand (name, version, headers, `navigator.webdriver` off),
   except for the voices and the time zone. Google's server was out of reach, so a stand-in offered the files of its version
   159.0.8154.58.
+- Pasting into the Screen, in the shared family and in a separate account: with Chromium, also as a Mac and as a phone, and
+  with real key presses in Firefox 162 and in WebKitGTK 2.52, which has Safari's engine. Into a web page, the address bar and
+  a terminal; umlauts, emoji and line breaks; with something copied on the Screen in between; more than 256 KB; a browser
+  that doesn't hand over the clipboard; while only watching; after Reconnect; and an empty clipboard after handing back.
 - `signal groups` against a stand-in for signal-cli's JSON-RPC (its field names checked in signal-cli
   0.14.11's code): an allowed group, the home channel, a group the account left, `*`, an allowed ID that
   is no longer one of the account's groups, and a bot whose number the service does not hold.
@@ -889,10 +903,9 @@ scripted tool calls:
 
 Not tested: a real model provider; a move between two real machines; `vm.py` with real KVM, on Debian or on CasaOS;
 separate accounts inside the VM that `vm.py` makes; Tailscale against its real servers (the https steps were checked with
-stand-in answers); real phones; watching a screen through the shared family's Webapp; a connected messaging account, so
-linking, registering, moving or going live with a real Signal account (Signal's servers were out of reach) or Telegram;
-`family.ps1` and `accounts.ps1` on a real Windows; Docker Desktop on Windows or macOS; the Sysbox variant; sandbox
-internet access (the test environment had none).
+stand-in answers); real phones; Safari itself; a connected messaging account, so linking, registering, moving or going live
+with a real Signal account (Signal's servers were out of reach) or Telegram; `family.ps1` and `accounts.ps1` on a real
+Windows; Docker Desktop on Windows or macOS; the Sysbox variant; sandbox internet access (the test environment had none).
 
 ## Files
 
@@ -909,6 +922,8 @@ internet access (the test environment had none).
 | `scripts/family.py` | Every `./family` command |
 | `scripts/accounts.py` | Every `./accounts` command; `apply_bot.py` and `convert.py` are its parts that run inside an account |
 | `scripts/checks/` | The parts of `check` that run inside the gateway |
+| `scripts/chrome/` | Gets Google Chrome for a bot's Screen, and starts it without the flags for automated tests |
+| `scripts/webapp/` | The Webapp's plugin for pasting into the Screen |
 | `compose.account.yaml` | One separate account: its network with the firewall, Hermes, and optionally `signal` |
 | `compose.account.data-dir.yaml` | Keeps the data of all accounts in one folder (`ACCOUNTS_DIR`) |
 | `images/account-net/` | The firewall around one account |

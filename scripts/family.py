@@ -59,6 +59,7 @@ ENV_FILE = ROOT / ".env"
 FAMILY_FILE = ROOT / "family.toml"
 SANDBOX_IMAGE = "nousresearch/hermes-sandbox:desktop"
 CHROME = ROOT / "scripts" / "chrome"  # Google Chrome for the bots' Screens
+PASTE = ROOT / "scripts" / "webapp" / "paste-into-screen.js"
 A2A_PORT = 9900
 FIRST_DASHBOARD_PORT = 9201
 CMD = os.environ.get("FAMILY_CMD", "python scripts/family.py")  # how the user started us, for hints
@@ -795,7 +796,8 @@ The other bots in this family's Hermes:
 ## Your Screen
 You have your own desktop, the Screen, inside your sandbox; your web browser runs on it visibly and
 keeps its logins. Family members can watch it and take over from the Hermes Webapp, so when a site
-needs a login, a CAPTCHA or a decision, say so and ask them to take over your Screen.
+needs a login, a CAPTCHA or a decision, say so and ask them to take over your Screen. They can paste
+there too (Ctrl+V, on a Mac ⌘V, or the Paste button), so nobody has to send you a password in a chat.
 
 {chrome_setup(family["defaults"], CHROME_COMMAND)}
 ## How the family uses Hermes
@@ -878,6 +880,13 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
     hermes(name, "config", "set", "a2a_agents", json.dumps(peers), "--force")
     for platform in family["defaults"].get("messaging_platforms", ["cli"]):
         hermes(name, "tools", "enable", "a2a", "--platform", platform, check=False)
+
+
+def add_paste() -> None:
+    """Paste into a bot's live Screen, as a plugin of Hermes's Webapp: one for all its bots."""
+    compose("exec", "-T", "-u", "hermes", "gateway", "sh", "-c",
+            "umask 022 && mkdir -p /opt/data/desktop-plugins/paste-into-screen && cd /opt/data/desktop-plugins/paste-into-screen"
+            " && cat > plugin.new && mv plugin.new plugin.js", stdin=PASTE.read_bytes())
 
 
 def configure_hub_services(family: dict, env: dict[str, str]) -> None:
@@ -1121,6 +1130,7 @@ def apply_family(args: argparse.Namespace) -> None:
         set_family_setup(other, family)
         configure_context_length(other, env)
     configure_hub_services(family, env)
+    add_paste()
     configure_signal(env)
     configure_door(family, env)
 

@@ -378,7 +378,8 @@ of their own. You can't see theirs, and their bots can't see this one.
 ## Your Screen
 You have your own desktop, the Screen. Your web browser runs on it visibly and keeps its logins. {them.capitalize()} can
 watch it and take over in the Hermes Webapp, so when a site needs a login, a CAPTCHA or a decision, say so and ask
-for that.
+for that. Pasting works there too (Ctrl+V, on a Mac ⌘V, or the Paste button), so nobody has to send you a password in
+a chat.
 
 {chrome_setup(fam["defaults"], "get-google-chrome")}
 ## How {them} use{"" if shared else "s"} Hermes
@@ -588,6 +589,7 @@ def apply_account(name: str) -> str:
     bots = sorted(list_profiles(), key=lambda b: (b != "default", b))
     changed = [bot for bot in bots if set_up(name, bot, spec, fam, env, numbers.get(bot, ""))]
     problem = keep_group(name, spec, numbers)
+    family.add_paste()
     for bot in bots:
         configure_context_length(bot, env)
     if changed:
