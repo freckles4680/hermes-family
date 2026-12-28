@@ -3,7 +3,8 @@
 # Every entry becomes a Hermes profile ("bot") with its own memory, skills,
 # chats, sandbox container, desktop screen and browser logins. Re-running
 # `apply` is safe: it only adds what is missing and re-applies these settings.
-# Removing a member here does not delete their profile (see README).
+# Removing a member here takes away their sign-in; their bot stays (see README).
+# More bots, without a sign-in, don't go in here: people make them in the Webapp.
 
 [defaults]
 # Per-profile sandbox limits. A bot with its screen and a browser open uses

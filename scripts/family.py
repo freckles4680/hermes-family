@@ -60,6 +60,7 @@ FAMILY_FILE = ROOT / "family.toml"
 SANDBOX_IMAGE = "nousresearch/hermes-sandbox:desktop"
 CHROME = ROOT / "scripts" / "chrome"  # Google Chrome for the bots' Screens
 PASTE = ROOT / "scripts" / "webapp" / "paste-into-screen.js"
+NEW_BOTS = ROOT / "scripts" / "new_bots.py"  # bots that people make in the Webapp
 A2A_PORT = 9900
 FIRST_DASHBOARD_PORT = 9201
 CMD = os.environ.get("FAMILY_CMD", "python scripts/family.py")  # how the user started us, for hints
@@ -339,6 +340,7 @@ def load_family(require_members: bool = True) -> dict:
     if require_members and not members:
         die(f"family.toml has no members yet. Run: {CMD} init")
     family["member"] = members
+    family["more"] = []  # bots without a sign-in, made in the Webapp: find_more()
     family.setdefault("defaults", {})
     family.setdefault("hub", {})
     return family
@@ -461,6 +463,8 @@ def cmd_init(args: argparse.Namespace) -> None:
     ensure_member_secrets(load_family())
     ensure_bind_line()
     say(f"ready. See every login with: {CMD} logins\nNext: {CMD} apply")
+    if PROGRAM == "family":
+        say("One more bot for somebody, without a sign-in of its own? They make it in the Webapp themselves: + in the list of bots.")
 
 
 def ensure_member_secrets(family: dict) -> dict[str, str]:
@@ -897,22 +901,32 @@ for name, content in json.load(sys.stdin).items():
 """
 
 
+def owners(bot: dict) -> str:
+    """Whose a bot without a sign-in is, in words."""
+    return "the family's" if bot["owner"] == "hub" else f"{bot['owner']}'s"
+
+
 def family_setup(name: str, family: dict) -> str:
     """What every bot should know about this setup, plus the family's own instructions."""
-    bots = {"default": family["hub"], **{m["name"]: m for m in family["member"]}}
-    me = bots.get(name)
+    bots = {"default": family["hub"], **{b["name"]: b for b in [*family["member"], *family["more"]]}}
+    me = bots[name]
     label = lambda n: "hub" if n == "default" else n
-    if me is None:
-        who = f"You are {name}, a bot made in the Hermes Webapp, part of this family's Hermes."
-    elif name == "default":
+    if name == "default":
         who = f"You are {me.get('title', 'the hub')}, the family's shared assistant. {me.get('description', '')}"
+    elif "owner" in me:
+        main = bots["default" if me["owner"] == "hub" else me["owner"]]
+        who = (f"You are {me['title']}, " + (
+            f"one of the bots that belong to the whole family, like {main.get('title', 'the hub')} (hub)." if me["owner"] == "hub" else
+            f"one of the bots of the family member who signs in as \"{me['owner']}\", next to their main bot, "
+            f"{main.get('title', me['owner'])} ({me['owner']}).")
+            + f" You have no sign-in of your own: people open you from the list of bots in the Webapp. {me['description']}")
     else:
         who = (f"You are {me.get('title', name)}, the bot of the family member who signs in as \"{name}\". "
                f"{me.get('description', '')}")
-    roster = "\n".join(f"- {b.get('title', label(n))} ({label(n)}): {b.get('description', '').strip()}"
-                       for n, b in bots.items() if n != name)
-    reach = ("Message them with message_agent in your Bot Chat, or with the a2a tools (a2a_call) from any chat."
-             if me is not None else "")
+    roster = "\n".join(f"- {b.get('title', label(n))} ({label(n)}){f', one of {owners(b)} bots' if 'owner' in b else ''}: "
+                       f"{b.get('description', '').strip()}" for n, b in bots.items() if n != name)
+    reach = ("Message them with message_agent in your Bot Chat" + ("." if me.get("new") else  # apply opens the other way
+             ", or with the a2a tools (a2a_call) from any chat."))
     text = f"""# Your setup
 
 {who.strip()}
@@ -943,7 +957,8 @@ click, so for web pages use your browser tool, and your terminal for whatever ca
 {chrome_setup(family["defaults"], CHROME_COMMAND)}
 ## How the family uses Hermes
 - They talk to you in the Hermes Webapp (also on their phones). Each member signs in and lands on
-  their own bot, and everyone can see every bot.
+  their own bot, and everyone can see every bot. Anyone can make one more bot there: + in the list of
+  bots, or Agents > Create agent in the new look. It has no sign-in and belongs to whoever made it.
 - Routines (called Scheduled jobs in the classic look) run on their own and report back; you can create
   them with the cronjob tool. Files and pages you make show up in the Library (Artifacts).{unattended_setup(family["defaults"], "your browser tool and computer_use")}
 - Not every tool is listed up front. Before saying you can't do something, look for a tool with
@@ -982,21 +997,99 @@ def set_instructions(name: str, instructions: str) -> None:
         hermes(name, "sessions", "refresh-prompts", check=False)
 
 
-def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], existing: set[str]) -> None:
-    label = "hub (default profile)" if name == "default" else name
-    if name not in existing:
-        say(f"  {label}: creating profile")
-        hermes("default", "profile", "create", name, "--clone", "--no-alias")
-        # A clone copies the hub's .env; the hub's list of peer tokens is not for members.
-        hermes(name, "config", "unset", "A2A_PEER_TOKENS", check=False)
-    say(f"  {label}: applying settings")
-    for key, value in profile_settings(family["defaults"]):
-        hermes(name, "config", "set", key, value)
-    for key, value in model_settings(env):
-        hermes(name, "config", "set", key, value)
+# Runs in the gateway as the profile (HERMES_HOME): `hermes config set` for many keys at once.
+SET_CONFIG = r"""
+import json, sys
+from hermes_cli.config import set_config_value
+for key, value, force in json.load(sys.stdin):
+    set_config_value(key, value, force=force)
+"""
+
+
+def set_config(name: str, settings: list[tuple[str, str]], force: bool = False) -> None:
+    home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
+    compose("exec", "-T", "-u", "hermes", "-e", f"HERMES_HOME={home}", "-w", "/opt/hermes", "gateway",
+            "/opt/hermes/.venv/bin/python", "-c", SET_CONFIG, stdin=json.dumps([[*s, force] for s in settings]).encode())
+
+
+def messaging(family: dict, env: dict[str, str]) -> dict[str, dict]:
+    """Every bot by its address at the gateway's listener (a2a), with the token that it shows there itself."""
+    hub = env.get(env_key("BOT_TOKEN", "hub"), "")
+    bots = {"hub": {"title": "Hub", "description": "", **family["hub"], "profile": "default", "token": hub, "extra": False}}
+    for bot in [*family["member"], *family["more"]]:
+        name, extra = bot["name"], "owner" in bot
+        # The listener has these four for the hub and for itself.
+        bots[f"{name}.bot" if name in ("hub", "root", "health", "metrics") else name] = {
+            "title": bot.get("title", name), "profile": name, "extra": extra,
+            "description": (f"One of {owners(bot)} bots. " if extra else "") + bot.get("description", ""),
+            # A member's is in .env. The others' come from the hub's, so .env doesn't change with every bot in the Webapp.
+            "token": hmac.new(hub.encode(), name.encode(), hashlib.sha256).hexdigest() if extra else env.get(env_key("BOT_TOKEN", name))}
+    return bots
+
+
+def new_bots(what: str, family: dict) -> dict:
+    """Runs scripts/new_bots.py in the gateway: "sort", "list" or "rehearse"."""
+    return check_script(NEW_BOTS, stdin={"do": what, "people": sections(family)})
+
+
+def sections(family: dict) -> dict[str, str]:
+    """Whose bots there can be, with the name of their section in the Webapp's Bots list."""
+    return {"hub": "Family", **{m["name"]: m["name"].title() for m in family["member"]}}
+
+
+def put_new_bots(family: dict) -> None:
+    """The plugin that looks after a bot as soon as somebody makes it in the Webapp, and all it needs for that."""
+    setup = {}
+    for person in sections(family):
+        bot = {"name": "@BOT@", "title": "@TITLE@", "description": "@ABOUT@", "owner": person, "new": True}
+        setup[person] = family_setup("@BOT@", {**family, "more": [*family["more"], bot]})
+    write_in_gateway("/etc/family/new_bots.json", json.dumps({
+        "people": sections(family), "setup": setup, "settings": profile_settings(family["defaults"]),
+        "set_instructions": SET_INSTRUCTIONS, "set_chrome": SET_CHROME, "chrome": chrome_files(family["defaults"])}), as_root=True)
+    write_in_gateway("/etc/family/new_bots.py", NEW_BOTS.read_text(encoding="utf-8"), as_root=True)
+
+
+def find_more(family: dict, env: dict[str, str]) -> None:
+    """The bots that people made in the Webapp: each goes into the section of the person it belongs to, and gets the family's
+    model, unless it has one of its own."""
+    found = new_bots("sort", family)
+    if "error" in found:
+        say(f"  warning: the Webapp's list of bots could not be sorted ({found['error']})")
+        found = new_bots("list", family)
+    if "error" in found:
+        say("  warning: could not look for bots that were made in the Webapp either. They get nothing new, and the others\n"
+            f"  can't message them until this works: {CMD} apply")
+        return
+    family["more"] = found["more"]
+    given = [dict(model_settings(env)).get(f"model.{key}", "") for key in ("provider", "base_url", "default")]
+    for bot in family["more"]:
+        if bot["unknown"]:
+            why = f"it was {bot['was']}'s, who is no member any more" if bot["was"] else "made in the Webapp, and nobody noted by whom"
+            say(f"  {bot['name']}: {why}. So it belongs to the whole family now. To give it to\n"
+                f"    somebody, move it to their section of the Bots list (right-click, Move to section). Then: {CMD} apply")
+        server, model, settings = bot["model"][:2], bot["model"][2:], model_settings(env)
+        if any(server) and server not in (found["model"][:2], given[:2]):
+            continue  # somebody gave it a model from another server
+        if any(model) and model not in (found["model"][2:], given[2:]):  # another one of the family's server: that may move
+            settings = [s for s in settings if s[0] != "model.default"]
+        if settings:
+            set_config(bot["name"], settings)
+
+
+def make_profile(name: str) -> None:
+    say(f"  {name}: creating profile")
+    hermes("default", "profile", "create", name, "--clone", "--no-alias")
+    # A clone copies the hub's .env; the hub's list of peer tokens is not for members.
+    hermes(name, "config", "unset", "A2A_PEER_TOKENS", check=False)
+
+
+def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str]) -> None:
+    extra = "owner" in spec
+    say(f"  {'hub (default profile)' if name == 'default' else f'{name} ({owners(spec)} bot)' if extra else name}: applying settings")
+    set_config(name, [*profile_settings(family["defaults"]), *([] if extra else model_settings(env))])
     configure_context_length(name, env)
     configure_eyes(name)
-    if spec.get("description"):
+    if spec.get("description") and not extra:
         hermes("default", "profile", "describe", name, "--text", spec["description"])
 
     home = "/opt/data" if name == "default" else f"/opt/data/profiles/{name}"
@@ -1009,17 +1102,12 @@ def configure_profile(name: str, spec: dict, family: dict, env: dict[str, str], 
             MARK_BOT_MODE, home)
 
     # Agent-to-agent peers: every other bot, reached through the one gateway.
-    me = "hub" if name == "default" else name
-    token = env[env_key("BOT_TOKEN", me)]
-    peers = {}
-    for other in ["hub", *[m["name"] for m in family["member"]]]:
-        if other == me:
-            continue
-        info = family["hub"] if other == "hub" else next(m for m in family["member"] if m["name"] == other)
-        url = f"http://127.0.0.1:{A2A_PORT}" + ("" if other == "hub" else f"/{other}")
-        peers[other] = {"url": url, "auth": {"type": "bearer", "token": token},
-                        "description": info.get("description", "")}
-    hermes(name, "config", "set", "a2a_agents", json.dumps(peers), "--force")
+    bots = messaging(family, env)
+    me = next(bot for bot in bots.values() if bot["profile"] == name)
+    peers = {other: {"url": f"http://127.0.0.1:{A2A_PORT}" + ("" if other == "hub" else f"/{other}"),
+                     "auth": {"type": "bearer", "token": me["token"]}, "description": bot["description"]}
+             for other, bot in bots.items() if bot is not me}
+    set_config(name, [("a2a_agents", json.dumps(peers))], force=True)
     for platform in family["defaults"].get("messaging_platforms", ["cli"]):
         hermes(name, "tools", "enable", "a2a", "--platform", platform, check=False)
 
@@ -1033,18 +1121,13 @@ def add_paste() -> None:
 
 def configure_hub_services(family: dict, env: dict[str, str]) -> None:
     say("  hub: agent-to-agent listener and admin Webapp")
-    members = family["member"]
-    served = {m["name"]: {"profile": m["name"], "name": m.get("title", m["name"]),
-                          "description": m.get("description", "")} for m in members}
-    hermes("default", "config", "set", "platforms.a2a",
-           json.dumps({"enabled": True, "extra": {"port": A2A_PORT, "agents": served}}), "--force")
-    tokens = ",".join(f"{n}:{env[env_key('BOT_TOKEN', n)]}" for n in ["hub", *served])
-    hermes("default", "config", "set", "A2A_PEER_TOKENS", tokens)
-    hermes("default", "config", "set", "A2A_AGENT_NAME", family["hub"].get("title", "Hub"))
+    bots = messaging(family, env)
+    served = {n: {"profile": b["profile"], "name": b["title"], "description": b["description"]} for n, b in bots.items() if n != "hub"}
+    set_config("default", [("platforms.a2a", json.dumps({"enabled": True, "extra": {"port": A2A_PORT, "agents": served}}))], force=True)
     admin_url = addresses(env)[2].replace("<this machine>", "localhost")
-    for key, value in (("webapp.enabled", "true"), ("webapp.host", "0.0.0.0"), ("webapp.port", "9120"),
-                       ("webapp.public_url", admin_url)):
-        hermes("default", "config", "set", key, value)
+    set_config("default", [("A2A_PEER_TOKENS", ",".join(f"{n}:{b['token']}" for n, b in bots.items())),
+                           ("A2A_AGENT_NAME", bots["hub"]["title"]), ("webapp.enabled", "true"),
+                           ("webapp.host", "0.0.0.0"), ("webapp.port", "9120"), ("webapp.public_url", admin_url)])
 
 
 # Both doors ask the door-auth service who is signed in (a session cookie set
@@ -1117,11 +1200,12 @@ CADDY_WEBAPP = """:9121 {
 			redir @landing /?profile={http.request.header.X-Family-User} 302
 			@socket path /api/ws
 			uri @socket query token %(token)s
+			# X-Family-User goes along, so that a new bot gets to whoever makes it
+			# (scripts/new_bots.py).
 			reverse_proxy 127.0.0.1:9120 {
 				header_up Host 127.0.0.1:9120
 				header_up Origin http://127.0.0.1:9120
 				header_up Authorization "Bearer %(token)s"
-				header_up -X-Family-User
 			}
 		}
 	}
@@ -1264,17 +1348,16 @@ def apply_family(args: argparse.Namespace) -> None:
 
     say("applying family.toml...")
     existing = list_profiles()
-    configure_profile("default", family["hub"], family, env, existing)
-    for member in family["member"]:
-        configure_profile(member["name"], member, family, env, existing)
-    # Profiles made in the Webapp (not in family.toml) get the approvals, the family
-    # instructions and the context window too; nothing else about them changes.
-    for other in sorted(existing - {"default", *(m["name"] for m in family["member"])}):
-        for key, value in approval_settings(family["defaults"]):
-            hermes(other, "config", "set", key, value)
-        set_family_setup(other, family)
-        configure_context_length(other, env)
-        configure_eyes(other)
+    finish_deletions(existing)
+    if missing := [m["name"] for m in family["member"] if m["name"] not in existing]:
+        put_new_bots(family)  # so that these don't count as somebody's bots
+        for name in missing:
+            make_profile(name)
+    find_more(family, env)
+    put_new_bots(family)
+    configure_profile("default", family["hub"], family, env)
+    for bot in [*family["member"], *family["more"]]:
+        configure_profile(bot["name"], bot, family, env)
     configure_hub_services(family, env)
     add_paste()
     configure_signal(env)
@@ -1287,7 +1370,7 @@ def apply_family(args: argparse.Namespace) -> None:
 
     say("opening each bot's permanent Bot Chat (needs a working model)...")
     failed = []
-    for name in ["default", *[m["name"] for m in family["member"]]]:
+    for name in ["default", *[b["name"] for b in [*family["member"], *family["more"]]]]:
         if has_session(name, "Bot Chat"):
             continue  # Hermes 1.0 refuses to open a chat someone has open, so leave existing ones be
         scope = [] if name == "default" else ["-p", name]
@@ -1741,6 +1824,8 @@ def cmd_status(_: argparse.Namespace) -> None:
     else:
         say("Family door : closed (member_dashboards = false in family.toml)")
     say(f"Admin Webapp: {admin_url}   (all bots, screens and takeover)")
+    if more := new_bots("list", load_family(require_members=False)).get("more"):
+        say("Bots without a sign-in: " + ", ".join(f"{bot['name']} ({owners(bot)})" for bot in more))
     if again := finish_restore():
         say(f"\nA restore was cut off here, so Hermes stays off. Run it again: {again}")
     elif held(env):
@@ -2146,6 +2231,15 @@ for name, home in homes.items():
             n["routines"] = len(json.load(f).get("jobs", []))
     except (OSError, ValueError):
         pass
+    # Whose it is, and its section in the Bots list (scripts/new_bots.py)
+    try:
+        with open(home + "/profile.yaml", encoding="utf-8") as f:
+            about = f.read()
+    except (OSError, ValueError):
+        continue
+    for what, where, key in (("owner", "family", "owner"), ("section", "hermes-bots", "sectionId")):
+        if found := re.search(rf"^ui_meta:\n(?: .*\n)*?  {where}:\n(?:    .*\n)*?    {key}: *['\"]?(?!null$)([\w-]+)", about, re.M):
+            n[what] = found[1]
 print(json.dumps(out))
 """
 
@@ -2412,6 +2506,26 @@ def sandboxes(state: str = "", check: bool = True) -> list[tuple[str, str]]:
     if check and (done.returncode != 0 or not text(done).strip()):
         die(f"can't tell which sandboxes the bots have: {text(done).strip() or 'no answer'}")
     return [(cid, p) for cid, p in re.findall(r"^([0-9a-f]{64}) (\S+)$", text(done), re.M) if PROFILE_NAME_RE.match(p)]
+
+
+# Prints the bots of which Hermes has noted that it could not delete them, and lets it do so: what a sandbox writes is root's.
+UNFINISHED = """cd /opt/data/profiles/.deleted 2>/dev/null || exit 0
+for bot in *; do
+  [ "$(cat "$bot" 2>/dev/null)" = incomplete ] && [ -d "../$bot" ] && [ ! -L "../$bot" ] || continue
+  chown -hR "$(stat -c %u:%g ..)" "../$bot" && echo "$bot"
+done; true"""
+
+
+def finish_deletions(bots: set[str]) -> None:
+    """Hermes leaves the sandbox of a deleted bot running, and would give it to a new bot of the same name."""
+    left = {cid: bot for cid, bot in sandboxes(check=False) if bot not in bots}
+    if left and sandbox_docker("rm", "-f", *left).returncode == 0:
+        say(f"  removed the sandboxes of deleted bots: {', '.join(sorted(set(left.values())))}")
+    for bot in text(compose("exec", "-T", "sandbox-host", "sh", "-c", UNFINISHED, check=False)).split():
+        if PROFILE_NAME_RE.match(bot) and bot not in bots:
+            done = compose("exec", "-T", "gateway", "hermes", "profile", "delete", bot, "--yes", check=False)
+            say(f"  {bot}: " + ("deleted for good; Hermes could not finish that alone" if done.returncode == 0 else
+                                f"Hermes can't finish deleting it ({(text(done).strip().splitlines() or ['no answer'])[-1]})"))
 
 
 def unpause_sandboxes() -> None:
@@ -3352,7 +3466,7 @@ for home in ["/opt/data", *glob.glob("/opt/data/profiles/*")]:
 LOST = "no proper reply (nothing came back)"
 
 
-def check_script(name: str, bot: str = "default", stdin: dict | None = None, timeout: int = 200) -> dict:
+def check_script(name: str | Path, bot: str = "default", stdin: dict | None = None, timeout: int = 200) -> dict:
     home = "/opt/data" if bot == "default" else f"/opt/data/profiles/{bot}"
     out = text(compose("exec", "-T", "-u", "hermes", "-e", f"HERMES_HOME={home}", "-w", "/opt/hermes", "gateway",
                        "/opt/hermes/.venv/bin/python", "-c", (CHECKS / name).read_text(encoding="utf-8"),
@@ -3568,15 +3682,17 @@ def check_approvals(bots: list[str]):
 
 def check_doors(env: dict[str, str], bots: list[str]):
     try:
-        members = [m["name"] for m in load_family(require_members=False)["member"]]
+        family = load_family(require_members=False)
     except (Exception, SystemExit) as e:
         yield ("fail", "family.toml can't be read, so no member's sign-in is checked", str(e)[:400])
-        members = []
-    mine = ["hub", *[m for m in members if m in bots]]
+        family = {"hub": {}, "member": [], "more": []}
+    members = [m["name"] for m in family["member"]]
+    family["more"] = new_bots("list", family).get("more") or []
+    mine = {name: bot for name, bot in messaging(family, env).items() if bot["profile"] in bots}
     r = check_script("doors.py", stdin={
         "a2a_port": A2A_PORT, "wait": 60,
         "members": [{"name": m, "password": env.get(env_key("LOGIN_PASSWORD", m))} for m in members],
-        "bots": [{"name": b, "token": env.get(env_key("BOT_TOKEN", b))} for b in mine]})
+        "bots": [{"name": name, **{key: bot[key] for key in ("token", "profile", "extra")}} for name, bot in mine.items()]})
     if "error" in r:
         yield ("fail", f"Sign-in could not be checked ({r['error']})")
         return
@@ -3586,8 +3702,20 @@ def check_doors(env: dict[str, str], bots: list[str]):
         yield ("ok", f"Each member can sign in and lands on their own bot ({names(members)})")
     if bad := {b: a["say"] for b, a in r["bots"].items() if not a["ok"]}:
         yield ("fail", "Messages between bots: " + "; ".join(f"{b}: {why}" for b, why in bad.items()))
-    elif len(mine) > 1:
+    elif len(r["bots"]) > 1:
         yield ("ok", "Bots can message each other")
+    if r["new"]:
+        yield ("you", f"The other bots don't know {names(mine[b]['profile'] for b in r['new'])} yet (made since the last apply)",
+               f"This tells them: {CMD} apply")
+
+
+def check_new_bots():
+    said = new_bots("rehearse", load_family(require_members=False))
+    if (problem := said.get("rehearsal") or said.get("error") or "no answer") == "ok":
+        yield ("ok", "A bot that somebody makes in the Webapp gets into that person's section, with the family's setup")
+    else:
+        yield ("you", "A bot that somebody makes in the Webapp doesn't get the family's setup by itself", without_secrets(problem),
+               f"This gives it to them afterwards: {CMD} apply")
 
 
 def check_autonomy(env: dict[str, str], live: dict):
@@ -3746,7 +3874,7 @@ def print_rows(rows) -> bool:
 
 def stack_checks(env: dict[str, str], restored: dict, bots: list[str], live: dict) -> list[tuple]:
     """What the shared stack has beside its bots: (what it is, the check, what that needs to know)."""
-    return [("Sign-in", check_doors, env, bots), ("Signal and Routines", check_autonomy, env, live),
+    return [("Sign-in", check_doors, env, bots), ("New bots", check_new_bots), ("Signal and Routines", check_autonomy, env, live),
             ("Address", check_address, env, restored), ("Private files", check_private)]
 
 

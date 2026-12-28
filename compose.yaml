@@ -149,6 +149,12 @@ services:
       - source: click-tool-code
         target: /opt/hermes/plugins/click-tool/__init__.py
         mode: 0444
+      - source: new-bots
+        target: /opt/hermes/plugins/new-bots/plugin.yaml
+        mode: 0444
+      - source: new-bots-code
+        target: /opt/hermes/plugins/new-bots/__init__.py
+        mode: 0444
     healthcheck:
       test: ["CMD-SHELL", "test -S /opt/data/gateway.sock"]
       interval: 5s
@@ -341,6 +347,27 @@ configs:
           if not (hasattr(tool, "_cua_permission_mode") and hasattr(cua_backend, "_cua_configured_permission_mode")):
               raise RuntimeError("this Hermes does it in another way, so this plugin does nothing")
           tool._cua_permission_mode = lambda session_id: cua_backend._cua_configured_permission_mode()
+  new-bots:
+    content: |
+      name: new-bots
+      version: 1.0.0
+      description: Puts a bot that somebody makes in the Webapp next to that person's own bot, with the family's setup
+      kind: backend
+  new-bots-code:
+    content: |
+      import importlib.util
+      import os
+
+      # This is scripts/new_bots.py. `./family apply` puts it there, with what it has to know about the family.
+      FILE = "/etc/family/new_bots.py"
+
+
+      def register(ctx):
+          if os.path.exists(FILE):
+              spec = importlib.util.spec_from_file_location("family_new_bots", FILE)
+              new_bots = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(new_bots)
+              new_bots.register(ctx)
 
 networks:
   gateway-net:

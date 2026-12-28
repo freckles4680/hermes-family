@@ -132,6 +132,8 @@ the server calls it something else.
   member. A new member starts on the classic look, scoped to their own bot. Hermes 1.0's redesigned look
   (Settings, or "Let's get to work" on its welcome page) always lists every bot's chats, grouped by bot;
   its filter button narrows that list, per browser.
+- **More bots** are made there too, by anybody: + in the list of bots. They have no sign-in of their own and belong to
+  [whoever made them](#more-bots-without-a-sign-in).
 - **The per-member dashboard door** (`:8080`) is closed by default and only shows a "use the Webapp"
   page. It is Hermes's older, more technical dashboard, scoped to one bot each. Everything members need
   is in the Webapp: chats, Scheduled jobs, Capabilities (skills, plugins, connectors, tools), Messaging,
@@ -159,8 +161,9 @@ home-network or VPN address, never a public one.
 
 | Task | Command |
 |---|---|
-| Add a member, or one more bot | `./family init` (keep the members it lists, then type the new name), then `./family apply` |
-| Give a bot made in the Webapp the full setup | the same, with the name you gave it there (`./family status` lists them). Its chats stay |
+| Add a member | `./family init` (keep the members it lists, then type the new name), then `./family apply` |
+| One more bot for somebody, without a sign-in | they make it in the Webapp (see [More bots](#more-bots-without-a-sign-in)) |
+| Give such a bot a sign-in of its own | `./family init`, with the bot's name as the new one, then `./family apply`. Its chats stay. (A name with `_`, or one that starts with a digit, can't sign in) |
 | Change a member or the sandbox limits | edit `family.toml`, then `./family apply` |
 | See what is running | `./family status` |
 | Check every moving part | `./family check` (see [The checklist](#the-checklist)) |
@@ -171,14 +174,36 @@ home-network or VPN address, never a public one.
 | Restore a backup | `./family restore backups/<file>` |
 | Move to another machine | see [Moving to another machine](#moving-to-another-machine) |
 | Chat with a bot from a terminal | `docker compose exec gateway hermes -p wife chat` |
+| Change a setting of a bot | `docker compose exec gateway hermes -p wife config set agent.max_turns 100` (without `-p wife`: the hub's). What `family.toml` and `.env` say comes back at the next `apply`, so change that there |
 | Connect a bot to Signal | `./family signal link wife` (or `import`, see [Signal](#signal)) |
 | See which bots use Signal | `./family signal status` |
 | See a bot's Signal groups and their IDs | `./family signal groups` |
 | Connect a bot to Telegram, Discord, ... | `docker compose exec gateway hermes -p wife gateway setup` |
-| Remove a member's login | delete their block, then `apply` (their profile and data are kept) |
-| Delete a member's data too | `docker compose exec gateway hermes profile delete wife` |
+| Remove a member's login | delete their block, then `apply` (their bot stays, as one without a sign-in, in the section Family) |
+| Delete a member's data too | `docker compose exec gateway hermes profile delete wife`, then `./family apply` (it removes the bot's sandbox, and what Hermes could not delete) |
 
 `apply` is safe to re-run at any time: it creates what is missing and re-applies the settings below.
+
+## More bots without a sign-in
+
+Anybody can make one more bot in the Webapp: + in the list of bots, then New bot (in the new look, Agents > Create agent).
+It has no sign-in of its own. It belongs to whoever is signed in:
+
+- **It goes into that person's section** of the list, next to their own bot. As long as nobody has made one, the list has no
+  sections. What you make in the admin Webapp goes into the section Family, together with the hub.
+- **It has the full setup at once**: the family's settings and instructions, its own sandbox and Screen, and it knows whose it
+  is. It starts as a copy of the hub, with its model and skills but without its chats and memory. Under Advanced you can
+  choose another bot to copy, or none.
+- **The next `./family apply` introduces it** to the other bots, so that they can write to each other. `./family status` lists
+  these bots, and whose they are.
+- **To give it to somebody else**, move it to their section (right-click, on a phone a long press, then Move to section), and
+  run `./family apply`. Bots that were made before there were sections start in Family, because nobody noted who made them.
+- What you change in the list stays: other sections, other names, or no sections at all.
+- **To delete it**, right-click it in the list, then Delete. Its files and its sandbox go too, and the name is free again.
+- A model that you choose for it stays. Otherwise it changes together with the family's (`MODEL_NAME` in `.env`). If yours is
+  another model of the same server, a new `MODEL_BASE_URL` applies to it too.
+- A bot made with `hermes profile create` belongs to the whole family at first: the command line doesn't know who you are.
+- A section only says whose a bot is. Everybody who can sign in can open every bot, as before.
 
 ## What `apply` sets up
 
@@ -504,10 +529,11 @@ Is `BIND_IP` in `.env` empty? Then the shared family is open on every address of
 other devices reach. Write the machine's address there, or make [https addresses](#an-https-address-for-each-account).
 
 Everybody's bot becomes the main bot of their account, with its chats, memory, skills, files, Routines, Signal number,
-and its browser's logins and downloads. It asks whether the hub becomes an account too, and whose the bots are that were
-made in the Webapp. As with every move it all starts on hold, so you can look first; until you go live, `./family
-go-live` brings the shared family back as it was. (On another machine, a trial copy of the shared family may be in the
-folder already. It is switched off when the accounts come in.)
+and its browser's logins and downloads. [Bots without a sign-in](#more-bots-without-a-sign-in) go to the account of the
+person they belong to. It asks whether the hub becomes an account too, and whose the bots are of which the backup doesn't
+know it. As with every move it all starts on hold, so you can look first; until you go live, `./family go-live` brings the
+shared family back as it was. (On another machine, a trial copy of the shared family may be in the folder already. It is
+switched off when the accounts come in.)
 
 - API keys were the same for everybody and stay so: each account has a copy. Give an account its own in its Webapp.
 - One **web sign-in** for a model (made in a browser, not an API key) can't stay shared: it renews itself, and the first
@@ -653,8 +679,8 @@ Good to know:
   checklist names them. If you go live without a final backup, the service may ask you to sign in again.
 - The new machine can be a [virtual machine](#in-a-virtual-machine-of-its-own).
 - Without questions, for a script: `move.sh --from FILE --to DIRECTORY --yes`, where FILE can be
-  `user@machine:/path/to/file`. For separate accounts add `--separate`, for each bot made in the Webapp
-  `--give BOT=NAME` (or `BOT=-` to leave it behind), and `--hub leave` to leave the hub behind.
+  `user@machine:/path/to/file`. For separate accounts add `--separate`, and `--hub leave` to leave the hub behind.
+  `--give BOT=NAME` gives a bot without a sign-in to somebody else than the person it belongs to (`BOT=-` leaves it behind).
 - On Windows, clone this repository and run `.\family.ps1 restore FILE` in it.
 
 ### In a virtual machine of its own
@@ -931,6 +957,11 @@ scripted tool calls:
 - One more bot: a new name in `./family init`, and the name of a bot that was made in the Webapp and had chats already. After
   `./family apply` both had the settings, the "Your setup" section, a sign-in and a place in the other bots' lists, and the
   second one still had its chats.
+- Bots without a sign-in, with Hermes 1.1.1: made in the classic and in the new look, as a computer and as a phone, blank, as
+  a copy and with "Duplicate", by members, the admin and on the command line; a made-up name in the request (ignored); moved
+  to somebody else; a section renamed and one removed; a bot that gets a sign-in and one that loses it; a new family model; a
+  bot that worked with files, deleted in the Webapp and made again with the same name; a deletion that Hermes left unfinished;
+  the plugin broken (Hermes runs, the bot is made, and `check` says so); a backup split into separate accounts.
 - `signal groups` against a stand-in for signal-cli's JSON-RPC (its field names checked in signal-cli
   0.14.11's code): an allowed group, the home channel, a group the account left, `*`, an allowed ID that
   is no longer one of the account's groups, and a bot whose number the service does not hold.
@@ -1001,6 +1032,7 @@ Windows; Docker Desktop on Windows or macOS; the Sysbox variant; sandbox interne
 | `move.sh` | The one line for a new machine: picks a backup and a directory, then runs `./family restore` |
 | `vm.py` | Makes a virtual machine for Hermes with a firewall around it; installs itself as `hermes-vm` |
 | `scripts/family.py` | Every `./family` command |
+| `scripts/new_bots.py` | Whose a bot is that somebody makes in the Webapp, and its setup before its first chat; runs in the gateway |
 | `scripts/accounts.py` | Every `./accounts` command; `apply_bot.py` and `convert.py` are its parts that run inside an account |
 | `scripts/checks/` | The parts of `check` that run inside the gateway |
 | `scripts/chrome/` | Gets Google Chrome for a bot's Screen, and starts it without the flags for automated tests |

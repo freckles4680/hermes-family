@@ -95,7 +95,7 @@ def reach(target, sender):
     if not token:
         raise Bad(f"no BOT_TOKEN for {sender['name']} in .env: {APPLY}")
     base = "" if name == "hub" else "/" + name
-    profile = "default" if name == "hub" else name
+    profile = target["profile"]
     down = "the bots' message listener is not answering: see `docker compose logs gateway`"
     refused = f"refuses {sender['name']}'s token: {APPLY}"
 
@@ -128,6 +128,17 @@ def reach(target, sender):
     return f"takes messages from {sender['name']}"
 
 
+def too_new(bots):
+    # Made in the Webapp since the last `apply`: the listener doesn't know them yet, nor their tokens.
+    hub = next(b["token"] for b in bots if b["name"] == "hub")
+    try:
+        body = call(A2A, "GET", "/health", {"Authorization": f"Bearer {hub}"}, None, "")[2]
+        served = [a.get("profile") for a in as_json(body).get("served_agents") or []]
+    except Bad:
+        served = []
+    return [b["name"] for b in bots if served and b["extra"] and b["profile"] not in served]
+
+
 def attempt(check, *args):
     try:
         return {"ok": True, "say": check(*args)}
@@ -137,8 +148,9 @@ def attempt(check, *args):
         return {"ok": False, "say": f"the check itself failed ({type(exc).__name__})"}
 
 
-bots = ASK["bots"]
-out = {"door": attempt(door_guarded), "members": {}, "bots": {}}
+new = too_new(ASK["bots"])
+bots = [b for b in ASK["bots"] if b["name"] not in new]
+out = {"door": attempt(door_guarded), "members": {}, "bots": {}, "new": new}
 for m in ASK["members"]:
     out["members"][m["name"]] = attempt(sign_in, m) if out["door"]["ok"] else dict(out["door"])
 for i, bot in enumerate(bots):        # each bot is reached with the next one's token, so every token is used once

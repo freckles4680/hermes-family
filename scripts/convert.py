@@ -186,6 +186,18 @@ def fix_settings(home: Path, path: str, fix):
         file.write_text("".join(line for line in lines if not re.match(rf"\s*(export\s+)?({drop})\s*=", line)))
 
 
+def leave_section(home: Path):
+    """The family's list of bots has a section for each person (new_bots.py). Here, every bot is the same person's."""
+    if (file := home / "profile.yaml").exists():
+        about = yaml.load(file.read_text())
+        meta = about.get("ui_meta") if isinstance(about, dict) else None
+        if isinstance(meta, dict) and meta.pop("family", None):
+            if isinstance(looks := meta.get("hermes-bots"), dict) and str(looks.get("sectionId")).startswith("family-"):
+                looks.pop("sectionId"), looks.pop("sectionName", None)
+            with file.open("w") as out:
+                yaml.dump(about, out)
+
+
 # --- chats ------------------------------------------------------------------------
 
 
@@ -495,6 +507,7 @@ def move(bot: str, name: str):
     copy_home(old, new)
     files_of_its_sandbox(bot, old, new)
     fix_settings(new, home, fix)
+    leave_section(new)
     fix_texts(new, fix)
     if name == "default":
         ssh_keys(fix)

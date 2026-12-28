@@ -49,6 +49,7 @@ except ImportError:  # Windows
 
 os.environ.setdefault("FAMILY_CMD", "python scripts/accounts.py")  # for hints, when no launcher started this
 import family
+import new_bots
 from family import (
     ACCOUNT, ACCOUNT_KEYS as KEYS, CLOSE_BROWSERS, CMD, DATA_VOLUME, ENV_FILE, FAMILY_FILE, HOLD_FILE, MODEL_KEYS,
     NAME_RE, ROOT, SIGNAL_PROFILES, SIGNAL_URL, STILL_ON, SWAP, VM_ADDRESS, Backup, BackupFile, append_env, approvals,
@@ -1540,10 +1541,11 @@ def split_up(args: argparse.Namespace, old: dict, members: list[str]) -> dict[st
     if wrong := [bot for bot in asked if bot not in bots]:
         die(f"--give: the backup has no bot {wrong[0]!r}. It has: {', '.join(bots)}")
     extra = [b for b in bots if b != "default" and b not in members]  # made in the Webapp, or of a former member
+    known = {bot: person for bot, person in new_bots.whose(bots, ["hub", *members]).items() if person in plan}
     if wrong := [bot for bot in asked if bot not in extra]:
         die("--give is only for extra bots. What becomes of the hub: --hub account, or --hub leave" if wrong[0] == "default" else
             f"--give is only for extra bots, and {wrong[0]} is {wrong[0].capitalize()}'s main bot, so it becomes the account {wrong[0]}")
-    give = {**before.get("give", {}), **asked}
+    give = {**known, **before.get("give", {}), **asked}
     if args.yes and (unclear := [b for b in extra if give.get(b) not in ("-", *plan)]):
         die(f"whose are the bots {', '.join(unclear)}? Add for each of them --give BOT=NAME. NAME is one of {', '.join(plan)}, or - to leave it behind.")
     for bot in extra:
@@ -1560,7 +1562,8 @@ def split_up(args: argparse.Namespace, old: dict, members: list[str]) -> dict[st
         say(f"  Left behind, only in the backup: {', '.join(left)}")
     if gone := [name for name in members if name not in bots]:
         say(f"  Without a bot in this backup: {', '.join(gone)}. `{CMD} apply` makes an empty account.")
-    write_notes(SPLIT.stem, {"hub": hub, "give": {**before.get("give", {}), **{bot: give[bot] for bot in extra}}})
+    # Without the known ones: somebody may move a bot to another person's section before the final backup.
+    write_notes(SPLIT.stem, {"hub": hub, "give": {bot: name for bot, name in give.items() if name != known.get(bot)}})
     return plan
 
 
